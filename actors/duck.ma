@@ -27,12 +27,22 @@
           (mark-scheduled! key)
           (ma-send! (entity-url "scheduler") (list "duck" :random 600 :duck))))))
 
-; The runtime does not persist schedules and the entity :init payload fires
-; only on the very first load, so register on every :start instead.
+(define (duck-schedule-wander!)
+  (let ((key "schedule:wander:started-at"))
+    (if (scheduled-this-runtime? key)
+        #f
+        (begin
+          (mark-scheduled! key)
+          (ma-send! (entity-url "scheduler") (list "wander" :random 600 :wander))))))
+
+; The runtime does not persist schedules, and :start fires on every load, so
+; register there rather than at load time; concrete agents only supply the
+; registrations. Helpers stay idempotent within one runtime process.
 (define (agent-schedules!)
   (begin
     (duck-schedule-quack!)
-    (duck-schedule-duck!)))
+    (duck-schedule-duck!)
+    (duck-schedule-wander!)))
 
 ; Duck-specific room speech and action.
 (define (duck-say msg text)
@@ -51,17 +61,11 @@
           (ma-send! p (list :emote text))
           (reply-ok msg)))))
 
-; Public methods added on top of the generic agent behaviour.
-(set-rpc-method! :help
-  (lambda (args msg)
-    (reply-ok-with msg
-      (string-append
-        (name) " help\n"
-        "  :about      show duck identity and location\n"
-        "  :where?     show duck current parent\n"
-        "  :owner      show current owner\n"
-        "  :duck       say a duck line in the current room\n"
-        "  :quack      say quack in the current room"))))
+; Duck-specific help lines; the shared agent verbs live in agent.ma.
+(define (agent-help-extra)
+  (string-append
+    "  :duck       say a duck line in the current room\n"
+    "  :quack      say quack in the current room\n"))
 
 (set-cmd-method! :duck
   (lambda (args msg)
@@ -72,4 +76,3 @@
     (duck-say msg "quack")))
 
 (duck-defaults!)
-(agent-schedules!)

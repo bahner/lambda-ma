@@ -95,16 +95,11 @@
         (let ((fortune (list-ref-at FORTUNES (random count))))
           (if fortune fortune "Freedom requires sharing.")))))
 
-; Public methods added on top of the generic agent behaviour.
-(set-rpc-method! :help
-  (lambda (args msg)
-    (reply-ok-with msg
-      (string-append
-        (name) " help\n"
-        "  :about      show rms identity and location\n"
-        "  :owner      show current owner\n"
-        "  :fortune    say a random fortune in the current room\n"
-        "rms registers schedule fortune with #scheduler as random up to 60 seconds."))))
+; Rms-specific help lines; the shared agent verbs live in agent.ma.
+(define (agent-help-extra)
+  (string-append
+    "  :fortune    say a random fortune in the current room\n"
+    "rms registers schedule fortune with #scheduler as random up to 60 seconds.\n"))
 
 (set-cmd-method! :fortune
   (lambda (args msg)

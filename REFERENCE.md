@@ -312,6 +312,14 @@ and read only by the
 destination. `entrance` names the room the traveller leaves; `exit` names the
 room it enters.
 
+An agent actor is its own traveller: `:wander [direction]` mints the
+`traverseId`, sends the walk ctx to its current room (no direction lets the
+room choose an available exit), and completes the returned `:move` answer with
+`:enter` at the established exit, presenting the issued `key`. It keeps one
+walk in flight, in memory, and ignores a result whose `traverseId` is not
+live. Its `:exits?` returns the exits from the room ctx cached in the last
+`:child` ack.
+
 **Pending state.** A destination that accepts a delegated `:move` records
 `pending[did] = { traverseId, key, arrive, oarrive }`, in memory only, and the
 traveller's `:enter` consumes it. A passage keeps one in-flight record per

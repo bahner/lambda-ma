@@ -18,36 +18,121 @@
   (let ((n (get-prop "nick")))
     (if n n (name))))
 
-(define (pending-room)
-  (let ((p (get-prop "pending-room")))
-    (if p p "")))
-
-(define (movement-pending?)
-  (not (equal? (pending-room) "")))
-
-(define (set-pending-room! room)
-  (set-prop! "pending-room" room)
-  (ma-save-state!))
-
 (define (set-last-message! text)
   (set-prop! "last-message" text)
   (ma-save-state!))
 
-(define (enter room)
-  (begin
-    (set-pending-room! (canonical-actor room))
-    (ma-send! (canonical-actor room) (list :enter (node-ctx-for-parent room)))))
+; ── Wandering ─────────────────────────────────────────────────────────────
+; Memory-only: the one traversal this agent has in flight. A restart must not
+; leave an agent permanently "moving"; the room and the passage keep their
+; in-flight traversal records in memory for the same reason.
+(define travel-id "")
 
-(define (leave-current-parent!)
-  (let ((p (node-parent)))
-    (if (equal? p "")
-        #f
-        (ma-send! (canonical-actor p) (list :leave-occupant)))))
+(define (travel-pending?)
+  (non-empty-string? travel-id))
 
+; The parent room's cached `exits` map (local name -> exit DID-URL). A room
+; pushes a fresh :child whenever its exits change, so this snapshot is the
+; source for both :exits? and wander's direction check.
+(define (room-exits)
+  (let ((ctx (parent-ctx)))
+    (let ((value (if (map? ctx) (map-ref ctx "exits" #f) #f)))
+      (if (map? value) value (make-map)))))
+
+(define (exit-names)
+  (map-keys (room-exits)))
+
+(define (exit-entry name)
+  (make-map "actor" (canonical-actor (map-ref (room-exits) name))
+            "kind" "passage"
+            "protocol" "/ma/passage/0.0.1"
+            "name" name
+            "nick" name
+            "description" name))
+
+(define (exit-entries)
+  (let loop ((names (exit-names)) (acc '()))
+    (if (null? names)
+        (reverse acc)
+        (loop (cdr names) (cons (exit-entry (car names)) acc)))))
+
+; Movement is self-directed: a free agent may wander, its owner may tell it
+; to, and a schedule the agent registered with the runtime's #scheduler may
+; drive it. Only that agent can register such a schedule, because the
+; scheduler always dispatches back to the sender's own fragment.
 (define (movement-caller? msg)
-  (or
-  (not (owner))
-  (owner-caller? msg)))
+  (or (not (owner))
+      (owner-caller? msg)
+      (same-actor? (msg-from msg) (entity-url "scheduler"))))
+
+; One walk is one move ctx to the room. With no direction the room chooses a
+; random exit; the answer arrives later as a :move carrying either `deny` or
+; the established exit plus the key to present there.
+(define (start-travel! direction)
+  (let ((tid (number->string (ma-random 9223372036854775807))))
+    (begin
+      (set! travel-id tid)
+      (ma-send! (node-parent)
+                (list :move
+                      (if (non-empty-string? direction)
+                          (make-map "traverseId" tid "direction" direction)
+                          (make-map "traverseId" tid))))
+      tid)))
+
+(define (wander! args msg)
+  (let ((direction (join-words args)))
+    (cond ((travel-pending?)
+           (reply-error msg "movement already pending"))
+          ((not (movement-caller? msg))
+           (reply-error msg "only a free agent or owner may move this agent"))
+          ((node-fixed?)
+           (reply-error msg "fixed node cannot be moved"))
+          ((not (equal? (parent-kind) "room"))
+           (reply-error msg (string-append (nick) " is not in a room")))
+          ((null? (exit-names))
+           (reply-error msg "there are no exits here"))
+          ((and (non-empty-string? direction)
+                (not (non-empty-string? (map-ref (room-exits) direction #f))))
+           (reply-error msg (string-append "no exit named " direction " here")))
+          (else
+           (begin
+             (start-travel! direction)
+             (reply-ok msg))))))
+
+; The source room already removed us and the destination holds a grant for
+; this traversal; present the key to complete it. A foreign traverseId is an
+; abandoned walk and must be ignored, not retried.
+(define (complete-travel! ctx)
+  (let ((tid (ctx-text ctx "traverseId"))
+        (dest (ctx-text ctx "exit"))
+        (key (ctx-text ctx "key"))
+        (deny (ctx-text ctx "deny")))
+    (if (not (equal? tid travel-id))
+        #f
+        (begin
+          (set! travel-id "")
+          (if (and (not (non-empty-string? deny))
+                   (non-empty-string? dest))
+              (ma-send! (canonical-actor dest)
+                        (list :enter
+                              (map-set (map-set (node-ctx-for-parent dest)
+                                                "traverseId" tid)
+                                       "key" key)))
+              #f)))))
+
+; Direct entry to a room whose DID-URL is already known, as used by the
+; bootstrap init payload. Exit-routed movement is :wander; this path has no
+; passage, so the destination's own admission rules decide.
+(define (enter room)
+  (ma-send! (canonical-actor room) (list :enter (node-ctx-for-parent room))))
+
+; A :move from the avatar asks this agent to walk; a :move from the current
+; room is the routed answer to that walk. The move ctx distinguishes them.
+(define (handle-move! args msg)
+  (let ((ctx (if (null? args) #f (car args))))
+    (if (and (map? ctx) (non-empty-string? (ctx-text ctx "traverseId")))
+        (complete-travel! ctx)
+        (wander! args msg))))
 
 (define (ctx-alist-ref ctx key)
   (cond ((null? ctx) #f)
@@ -61,7 +146,6 @@
   (let ((old-parent (node-parent)))
     (begin
       (set-node-parent! "")
-      (del-prop! "pending-room")
       (if (non-empty-string? old-parent)
           (ma-send! (canonical-actor old-parent) (list :parent (node-ctx-for-parent "")))
           #f)
@@ -74,20 +158,25 @@
 (define (node-nick) (nick))
 (define (node-description) (description))
 
-(define (node-parent-committed!)
-  (begin
-    (del-prop! "pending-room")
-    (ma-save-state!)))
-
-(define (send-parent-room! msg term)
-  (let ((p (node-parent)))
-    (if (equal? p "")
-        (reply-error msg (string-append (nick) " is nowhere"))
-        (begin
-          (ma-send! (canonical-actor p) term)
-          (reply-ok msg)))))
-
 ; Public methods.
+; Concrete agents extend only the hook below; the shared verbs are documented
+; once here rather than repeated by every agent that extends this behaviour.
+(define (agent-help-extra) "")
+
+(define (agent-help-text)
+  (string-append
+    (name) " help\n"
+    "  :about      show identity and location\n"
+    "  :where?     show current parent\n"
+    "  :owner      show current owner\n"
+    "  :exits?     list exits from the current room\n"
+    "  :wander [direction]  walk to another room, or a named exit\n"
+    (agent-help-extra)))
+
+(set-rpc-method! :help
+  (lambda (args msg)
+    (reply-ok-with msg (agent-help-text))))
+
 (set-rpc-method! :about
   (lambda (args msg)
     (reply-ok-with msg
@@ -116,16 +205,11 @@
 
 (set-rpc-method! :exits?
   (lambda (args msg)
-    (send-parent-room! msg (list :exits?))))
+    (reply-ok-with msg (exit-entries))))
 
-(set-cmd-method! :move
-  (lambda (args msg)
-    (cond ((movement-pending?)
-           (reply-error msg "movement already pending"))
-          ((movement-caller? msg)
-           (send-parent-room! msg (list :move)))
-          (else
-           (reply-error msg "only a free agent or owner may move this agent")))))
+(set-cmd-method! :move handle-move!)
+
+(set-cmd-method! :wander wander!)
 
 (set-rpc-method! :set-recovery-secret handle-node-set-recovery-secret!)
 

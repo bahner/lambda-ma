@@ -72,6 +72,13 @@ room with `{ traverseId, exit, key, entrance }`. The source room then hands the
 traveller `{ exit, key }`, and the traveller enters the destination with
 `:enter <move-ctx>`. The passage never moves anyone; it orchestrates.
 
+An actor can be its own traveller. An agent's `:wander [direction]` mints the
+`traverseId`, sends the walk ctx to its current room (omitting `direction` lets
+the room pick an available exit), and completes the returned `:move` answer
+with `:enter` and the issued key. `:exits?` reports the exits in the room ctx
+cached from its last `:child` ack. Only one walk is in flight at a time, and it
+is memory-only.
+
 A dig reports its direction in the room's `:dig` broadcast only after the
 passage is installed. The digger's own client follows that broadcast by walking
 the named direction; other occupants only see the narration.

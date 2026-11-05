@@ -1174,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn duck_registers_distinct_quack_and_duck_schedules() {
+    fn duck_registers_distinct_schedules() {
         let env = duck_env();
         let mut config = std::collections::HashMap::new();
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
@@ -1185,14 +1185,16 @@ mod tests {
             r#"
             (duck-schedule-quack!)
             (duck-schedule-duck!)
+            (duck-schedule-wander!)
             (duck-schedule-quack!)
             (duck-schedule-duck!)
+            (duck-schedule-wander!)
             "#,
             &env,
         )
         .unwrap();
 
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 3);
         assert_eq!(
             eval_all("(get-prop \"sent-term:1\")", &env).unwrap(),
             Value::list(vec![
@@ -1209,6 +1211,15 @@ mod tests {
                 Value::symbol(":random"),
                 Value::Int(600),
                 Value::symbol(":duck"),
+            ])
+        );
+        assert_eq!(
+            eval_all("(get-prop \"sent-term:3\")", &env).unwrap(),
+            Value::list(vec![
+                Value::str("wander"),
+                Value::symbol(":random"),
+                Value::Int(600),
+                Value::symbol(":wander"),
             ])
         );
     }
@@ -1231,8 +1242,8 @@ mod tests {
         )
         .unwrap();
 
-        // :parent announcement, then the two schedule registrations.
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 3);
+        // :parent announcement, then the three schedule registrations.
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 4);
         assert_eq!(
             eval_all("(get-prop \"sent-term:2\")", &env).unwrap(),
             Value::list(vec![
@@ -1251,10 +1262,19 @@ mod tests {
                 Value::symbol(":duck"),
             ])
         );
+        assert_eq!(
+            eval_all("(get-prop \"sent-term:4\")", &env).unwrap(),
+            Value::list(vec![
+                Value::str("wander"),
+                Value::symbol(":random"),
+                Value::Int(600),
+                Value::symbol(":wander"),
+            ])
+        );
 
         // A second :start in the same runtime process must not re-register.
         eval_all("(on-signal :start)", &env).unwrap();
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 4);
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 5);
     }
 
     #[test]
@@ -1275,6 +1295,7 @@ mod tests {
                 Value::symbol(":ok"),
                 Value::list(vec![
                     Value::symbol(":move"),
+                    Value::symbol(":wander"),
                     Value::symbol(":claim"),
                     Value::symbol(":take"),
                     Value::symbol(":set-parent"),
@@ -1332,6 +1353,7 @@ mod tests {
                 Value::symbol(":ok"),
                 Value::list(vec![
                     Value::symbol(":move"),
+                    Value::symbol(":wander"),
                     Value::symbol(":claim"),
                     Value::symbol(":take"),
                     Value::symbol(":set-parent"),
@@ -1356,6 +1378,7 @@ mod tests {
                 Value::symbol(":ok"),
                 Value::list(vec![
                     Value::symbol(":move"),
+                    Value::symbol(":wander"),
                     Value::symbol(":claim"),
                     Value::symbol(":take"),
                     Value::symbol(":set-parent"),
@@ -2972,26 +2995,475 @@ mod tests {
         );
     }
 
+    /// Put an agent in a room whose cached room ctx advertises `exits`, as a
+    /// room's :child ack supplies it. Also pins ma-random so traverseIds are
+    /// predictable.
+    fn agent_in_room(env: &Rc<Env>, exits: &str) {
+        eval_all(
+            &format!(
+                "(define (ma-random n) 42)\n\
+                 (set-prop! \"parent\" \"did:ma:runtime#concourse\")\n\
+                 (set-prop! \"parent-ctx\" (make-map \"kind\" \"room\" \"exits\" {exits}))"
+            ),
+            env,
+        )
+        .unwrap();
+    }
+
     #[test]
-    fn agent_does_not_route_new_move_while_entry_pending() {
+    fn agent_enter_sends_a_direct_room_entry_ctx() {
         let env = agent_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
+        crate::state::set_config(config);
+
+        // The bootstrap init payload uses this helper to join the start room.
+        eval_all("(enter \"did:ma:runtime#garden\")", &env).unwrap();
+
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:1\")", &env),
+            "did:ma:runtime#garden"
+        );
+        assert!(eval_bool(
+            "(equal? (car (get-prop \"sent-term:1\")) :enter)",
+            &env
+        ));
+        assert!(eval_bool(
+            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"actor\") \"did:ma:runtime#duckie\")",
+            &env
+        ));
+        assert!(eval_bool(
+            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"kind\") \"agent\")",
+            &env
+        ));
+        assert!(eval_bool(
+            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"parent\") \"did:ma:runtime#garden\")",
+            &env
+        ));
+    }
+
+    #[test]
+    fn agent_help_lists_shared_movement_verbs_once() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+
+        eval_all("((find-method :help) '() msg)", &env).unwrap();
+
+        let help = eval_str("(car (cdr (get-prop \"reply-term:1\")))", &env);
+        assert_eq!(help.matches(":wander").count(), 1, "help was {help}");
+        assert_eq!(help.matches(":exits?").count(), 1, "help was {help}");
+        assert!(help.contains(":about"), "help was {help}");
+    }
+
+    #[test]
+    fn duck_help_appends_specific_verbs_to_the_shared_list() {
+        let env = duck_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+
+        eval_all("((find-method :help) '() msg)", &env).unwrap();
+
+        let help = eval_str("(car (cdr (get-prop \"reply-term:1\")))", &env);
+        assert_eq!(help.matches(":wander").count(), 1, "help was {help}");
+        assert_eq!(help.matches(":quack").count(), 1, "help was {help}");
+        assert!(help.contains(":duck"), "help was {help}");
+    }
+
+    #[test]
+    fn rms_help_appends_specific_verbs_to_the_shared_list() {
+        let env = rms_env();
+        install_send_reply_recorders(&env);
         env.define(
             Rc::from("msg"),
             Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#rms")),
         );
+
+        eval_all("((find-method :help) '() msg)", &env).unwrap();
+
+        let help = eval_str("(car (cdr (get-prop \"reply-term:1\")))", &env);
+        assert_eq!(help.matches(":wander").count(), 1, "help was {help}");
+        assert!(help.contains(":fortune"), "help was {help}");
+    }
+
+    #[test]
+    fn agent_wander_sends_a_move_ctx_to_its_room() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all("((find-method :wander) '() msg)", &env).unwrap();
+
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:1\")", &env),
+            "did:ma:runtime#concourse"
+        );
+        assert!(eval_bool(
+            "(equal? (car (get-prop \"sent-term:1\")) :move)",
+            &env
+        ));
+        assert_eq!(
+            eval_str(
+                "(ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"traverseId\")",
+                &env
+            ),
+            "42"
+        );
+        // With no direction the room chooses an available exit.
+        assert!(eval_bool(
+            "(not (map-has-key? (car (cdr (get-prop \"sent-term:1\"))) \"direction\"))",
+            &env
+        ));
+        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 1);
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
+            Value::symbol(":ok")
+        );
+    }
+
+    #[test]
+    fn agent_wander_forwards_a_named_direction() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all("((find-method :wander) (list \"north\") msg)", &env).unwrap();
+
+        assert_eq!(
+            eval_str(
+                "(ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"direction\")",
+                &env
+            ),
+            "north"
+        );
+    }
+
+    #[test]
+    fn agent_wander_rejects_an_unknown_direction() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all("((find-method :wander) (list \"south\") msg)", &env).unwrap();
+
+        assert!(eval_bool("(not (has-prop? \"sent-count\"))", &env));
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
+            Value::list(vec![
+                Value::symbol(":error"),
+                Value::str("no exit named south here")
+            ])
+        );
+    }
+
+    #[test]
+    fn agent_exits_lists_the_cached_room_exits() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all("((find-method :exits?) '() msg)", &env).unwrap();
+
+        assert!(eval_bool("(not (has-prop? \"sent-count\"))", &env));
+        assert!(eval_bool(
+            "(equal? (ctx-text (car (car (cdr (get-prop \"reply-term:1\")))) \"name\") \"north\")",
+            &env
+        ));
+        assert!(eval_bool(
+            "(equal? (ctx-text (car (car (cdr (get-prop \"reply-term:1\")))) \"actor\") \"did:ma:runtime#north-exit\")",
+            &env
+        ));
+    }
+
+    #[test]
+    fn agent_refuses_a_second_wander_while_one_is_in_flight() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
         eval_all(
             r#"
-            (set-prop! "parent" "did:ma:runtime#room-b")
-            (set-prop! "pending-room" "did:ma:runtime#room-a")
-            (define (ma-send! target term)
-              (inc-prop! "sent-count" 1))
-            ((find-method :move) '() msg)
+            ((find-method :wander) '() msg)
+            ((find-method :wander) '() msg)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:2\")", &env).unwrap(),
+            Value::list(vec![
+                Value::symbol(":error"),
+                Value::str("movement already pending")
+            ])
+        );
+    }
+
+    #[test]
+    fn agent_wander_result_enters_the_destination_with_the_key() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        env.define(
+            Rc::from("room-msg"),
+            Value::Msg(sample_msg(
+                "did:ma:runtime#concourse",
+                "did:ma:runtime#duckie",
+            )),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all(
+            r#"
+            ((find-method :wander) '() msg)
+            ((find-method :move)
+             (list (make-map "traverseId" "42"
+                             "exit" "did:ma:runtime#garden"
+                             "key" "k-7"))
+             room-msg)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:2\")", &env),
+            "did:ma:runtime#garden"
+        );
+        assert!(eval_bool(
+            "(equal? (car (get-prop \"sent-term:2\")) :enter)",
+            &env
+        ));
+        assert!(eval_bool(
+            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"traverseId\") \"42\")",
+            &env
+        ));
+        assert!(eval_bool(
+            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"key\") \"k-7\")",
+            &env
+        ));
+        assert!(eval_bool(
+            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"parent\") \"did:ma:runtime#garden\")",
+            &env
+        ));
+        // The room's result is a plain message, not a caller request.
+        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 1);
+
+        // Completion cleared the in-flight traversal.
+        eval_all("((find-method :wander) '() msg)", &env).unwrap();
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 3);
+    }
+
+    #[test]
+    fn agent_move_result_ignores_a_foreign_traverse_id() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        env.define(
+            Rc::from("room-msg"),
+            Value::Msg(sample_msg(
+                "did:ma:runtime#concourse",
+                "did:ma:runtime#duckie",
+            )),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all(
+            r#"
+            ((find-method :wander) '() msg)
+            ((find-method :move)
+             (list (make-map "traverseId" "999"
+                             "exit" "did:ma:runtime#garden"
+                             "key" "k-7"))
+             room-msg)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        // An abandoned walk is ignored and the live traversal stays pending.
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+
+        eval_all(
+            r#"
+            ((find-method :move)
+             (list (make-map "traverseId" "42"
+                             "exit" "did:ma:runtime#garden"
+                             "key" "k-7"))
+             room-msg)
+            "#,
+            &env,
+        )
+        .unwrap();
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:2\")", &env),
+            "did:ma:runtime#garden"
+        );
+    }
+
+    #[test]
+    fn agent_wander_deny_clears_the_pending_traversal() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        env.define(
+            Rc::from("room-msg"),
+            Value::Msg(sample_msg(
+                "did:ma:runtime#concourse",
+                "did:ma:runtime#duckie",
+            )),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all(
+            r#"
+            ((find-method :wander) '() msg)
+            ((find-method :move)
+             (list (make-map "traverseId" "42" "deny" "The room refuses you entry."))
+             room-msg)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 1);
+
+        eval_all("((find-method :wander) '() msg)", &env).unwrap();
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+    }
+
+    #[test]
+    fn agent_wander_refuses_a_fixed_agent() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all(
+            r#"
+            (set-prop! "fixed" #t)
+            ((find-method :wander) '() msg)
             "#,
             &env,
         )
         .unwrap();
 
         assert!(eval_bool("(not (has-prop? \"sent-count\"))", &env));
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
+            Value::list(vec![
+                Value::symbol(":error"),
+                Value::str("fixed node cannot be moved")
+            ])
+        );
+    }
+
+    #[test]
+    fn agent_wander_accepts_its_own_scheduled_dispatch() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        crate::state::set_config(config);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg(
+                "did:ma:runtime#scheduler",
+                "did:ma:runtime#duckie",
+            )),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all(
+            r#"
+            (set-prop! "owner" "did:ma:owner")
+            ((find-method :wander) '() msg)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
+            Value::symbol(":ok")
+        );
     }
 
     #[test]

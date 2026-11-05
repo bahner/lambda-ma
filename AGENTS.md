@@ -62,6 +62,14 @@ exists.
   `msg.from` equal to `ctx.did` may commit. `:entrance` redirects are followed
   only within the destination's own runtime and only within the hop limit.
 
+  An agent actor is its own traveller: `:wander [direction]` mints the
+  `traverseId`, sends the walk ctx to its room (no direction lets the room pick
+  an available exit), and completes the returned `:move` answer with `:enter`
+  plus the issued key. It keeps one traversal in flight, in memory, and ignores
+  a result whose `traverseId` is not live; `:exits?` reads the exits from the
+  cached room ctx. A scheduled `:wander` is authorised because the scheduler
+  only ever dispatches back to the fragment that registered the schedule.
+
   Registration and admission are separate. A room's `exits` map decides what it
   shows; its keys decide who enters. One passage is one exit object, so it has
   one lock. A room's `public` prop decides whether it admits directly or
