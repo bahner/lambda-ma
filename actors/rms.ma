@@ -83,6 +83,11 @@
           (mark-scheduled! key)
           (ma-send! (entity-url "scheduler") (list "fortune" :random 60 :fortune))))))
 
+; The runtime does not persist schedules and the entity :init payload fires
+; only on the very first load, so register on every :start instead.
+(define (agent-schedules!)
+  (rms-schedule-fortune!))
+
 (define (next-fortune)
   (let ((count (list-length FORTUNES)))
     (if (= count 0)

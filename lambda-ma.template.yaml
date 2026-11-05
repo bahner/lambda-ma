@@ -12,6 +12,7 @@ runtime:
     scheduler:
       "*": [":help"]
       "#": [":cron", ":interval", ":at", ":random", ":in"]
+      "+owners": [":list"]
 
   acl:
     "*":
@@ -43,8 +44,4 @@ runtime:
         "/": __DUCK_BEHAVIOUR_CID__
       acl: open
       init: |
-        (begin
-          (duck-defaults!)
-          (enter (string-append (ma-get-config-key "runtime") "#concourse"))
-          (duck-schedule-quack!)
-          (duck-schedule-duck!))
+        (enter (string-append (ma-get-config-key "runtime") "#concourse"))

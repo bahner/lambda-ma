@@ -1214,6 +1214,50 @@ mod tests {
     }
 
     #[test]
+    fn duck_registers_schedules_on_every_start() {
+        let env = duck_env();
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("started_at".to_string(), "100".to_string());
+        crate::state::set_config(config);
+        install_send_reply_recorders(&env);
+
+        eval_all(
+            r#"
+            (set-prop! "parent" "did:ma:runtime#concourse")
+            (on-signal :start)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        // :parent announcement, then the two schedule registrations.
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 3);
+        assert_eq!(
+            eval_all("(get-prop \"sent-term:2\")", &env).unwrap(),
+            Value::list(vec![
+                Value::str("quack"),
+                Value::symbol(":random"),
+                Value::Int(600),
+                Value::symbol(":quack"),
+            ])
+        );
+        assert_eq!(
+            eval_all("(get-prop \"sent-term:3\")", &env).unwrap(),
+            Value::list(vec![
+                Value::str("duck"),
+                Value::symbol(":random"),
+                Value::Int(600),
+                Value::symbol(":duck"),
+            ])
+        );
+
+        // A second :start in the same runtime process must not re-register.
+        eval_all("(on-signal :start)", &env).unwrap();
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 4);
+    }
+
+    #[test]
     fn duck_cmds_include_duck_specific_verbs() {
         let env = duck_env();
         install_send_reply_recorders(&env);

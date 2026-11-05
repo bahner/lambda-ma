@@ -157,9 +157,17 @@
             (else
              (recycle! msg))))))
 
+; Schedules are runtime-process state: a restart discards every registered job,
+; so recurring work is re-registered from :start, which fires on every load
+; (ma-schedules-v1 §2.2/§6). Concrete agents extend this hook; their schedule
+; helpers stay idempotent within one runtime process.
+(define (agent-schedules!) #f)
+
 (define (on-signal term)
   (cond ((equal? (verb-of term) :start)
-         (announce-node-parent!))
+         (begin
+           (announce-node-parent!)
+           (agent-schedules!)))
         ((equal? (verb-of term) :shutdown)
          (ma-save-state!))
         (else #f)))

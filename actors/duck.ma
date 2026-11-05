@@ -27,6 +27,13 @@
           (mark-scheduled! key)
           (ma-send! (entity-url "scheduler") (list "duck" :random 600 :duck))))))
 
+; The runtime does not persist schedules and the entity :init payload fires
+; only on the very first load, so register on every :start instead.
+(define (agent-schedules!)
+  (begin
+    (duck-schedule-quack!)
+    (duck-schedule-duck!)))
+
 ; Duck-specific room speech and action.
 (define (duck-say msg text)
   (let ((p (node-parent)))
@@ -65,3 +72,4 @@
     (duck-say msg "quack")))
 
 (duck-defaults!)
+(agent-schedules!)
