@@ -339,6 +339,17 @@
             "description" "A direct DID presence."
             "rev" (next-did-revision did)))
 
+; A traveller that presents its own actor ctx (an agent, thing, or container)
+; keeps that ctx as its room child, exactly as a direct `:enter` does; only a
+; bare-DID client, whose movement ctx carries just did/name/nick, gets the
+; synthesised h00man presence. Traversal-only fields are dropped, and the room
+; is authoritative for the parent field.
+(define (traveller-child-ctx entry msg did name nick)
+  (if (actor-ctx? entry msg)
+      (map-set (map-delete (map-delete entry "traverseId") "key")
+               "parent" (canonical-actor (self)))
+      (did-child-ctx did name nick)))
+
 ; ── Traversal (exit-routed movement) ─────────────────────────────────────
 ; Memory-only: traveller DID -> the authorisation this room issued for one
 ; traversal. In-flight grants need not survive reload/reboot.
@@ -376,10 +387,11 @@
 ; Commit a direct DID entry without creating a separate identity actor.
 (define (commit-did-entry! msg args)
   (let* ((did (msg-from msg))
+         (entry (if (enter-ctx-args? args) (car args) #f))
          (name (did-name-from-entry args did))
          (nick (did-nick-from-entry args did))
          (was-present (member-entry? did (occupants)))
-         (ctx (did-child-ctx did name nick)))
+         (ctx (traveller-child-ctx entry msg did name nick)))
           (remember-child! ctx)
           (ma-save-state!)
     (if was-present #f (broadcast-term-except did (list :arrive ctx)))
@@ -439,7 +451,7 @@
          (name (did-name-from-entry (list ctx) did))
          (nick (did-nick-from-entry (list ctx) did))
          (was-present (member-entry? did (occupants)))
-         (child (did-child-ctx did name nick))
+         (child (traveller-child-ctx ctx msg did name nick))
          (arrive  (let ((t (ctx-text grant "arrive")))  (if (non-empty-string? t) t "You arrive.")))
          (oarrive (let ((t (ctx-text grant "oarrive"))) (if (non-empty-string? t) t (string-append name " arrives.")))))
     (remember-child! child)

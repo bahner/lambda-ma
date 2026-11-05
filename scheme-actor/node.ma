@@ -376,6 +376,7 @@
   (let ((target (canonical-actor target-parent)))
     (if (node-parent-admissible? target)
         (begin
+          (node-unconfirm-parent!)
           (set-node-pending-parent! target)
           (ma-send! target (list :parent (node-ctx-for-parent target)))
           #t)
@@ -390,6 +391,7 @@
 (define (propose-node-hold! did)
   (if (node-hold-admissible? did)
       (begin
+        (node-unconfirm-parent!)
         (set-node-pending-parent! did)
         (ma-send! did (list :parent (node-ctx-for-parent did)))
         #t)
@@ -400,6 +402,49 @@
     (if (equal? current "")
         #f
         (ma-send! current (list :parent (node-ctx))))))
+
+; ── Parent handshake repair ────────────────────────────────────────────────
+; A :start announcement can be lost: entities are loaded one at a time, so a
+; child whose :start runs before its parent has been registered is answered
+; with "unknown entity fragment" instead of a delivered handshake. The reverse
+; also happens when a parent forgets a node that still names it. Either way the
+; child keeps a `parent` prop its parent does not agree with, and the parent's
+; roll-call cannot repair it because it only contacts children it already
+; knows.
+;
+; Track in memory whether the current parent has acknowledged us this load. A
+; :child from the parent sets it; until then, every ordinary inbound message
+; re-announces (or re-proposes a still-pending target) through the normal
+; handshake. A repeated :parent is already required to be idempotent (the
+; parent re-confirms), so this only repairs lost messages and costs nothing
+; once the handshake succeeds. Replies are skipped to avoid an
+; announce/error-reply loop when the named parent no longer exists.
+(define parent-confirmed? #f)
+
+(define (node-confirm-parent!)
+  (set! parent-confirmed? #t))
+
+(define (node-unconfirm-parent!)
+  (set! parent-confirmed? #f))
+
+(define (before-dispatch! msg)
+  (let ((verb (verb-of (msg-content msg))))
+    (if (or parent-confirmed?
+            (equal? verb :child)
+            (equal? verb :phone-home)
+            (non-empty-string? (msg-reply-to msg)))
+        #f
+        (node-repair-parent-handshake!))))
+
+; A committed parent is re-announced; a proposal whose answer never arrived
+; (e.g. a bootstrap room whose :start ran before root was registered) is
+; re-proposed from the still-pending target instead. Both are idempotent.
+(define (node-repair-parent-handshake!)
+  (cond ((non-empty-string? (node-parent))
+         (announce-node-parent!))
+        ((non-empty-string? (node-pending-parent))
+         (propose-node-parent! (node-pending-parent)))
+        (else #f)))
 
 ; Unconditional fire-and-forget cascade: every child learns its current room.
 ; A room may initiate this manually as its own authority, without requiring a
@@ -1020,15 +1065,20 @@
              (begin
                (apply-node-parent-ctx! (map-delete (car args) "parent-ctx"))
                (set-parent-ctx! (car args))
+               (if (same-actor? (msg-from msg) (node-parent))
+                   (node-confirm-parent!)
+                   #f)
                (reply-ok msg))))
         ; New parent commit: requires pending-parent set by propose-node-parent!/hold!.
         ((not (node-confirmation-valid? (car args) msg))
          (reply-error msg "child ctx must name self and come from target parent"))
           ((node-confirmation-stale? (car args))
+           (node-confirm-parent!)
            (reply-ok msg))
         (else
          (begin
            (commit-node-parent! (car args))
+           (node-confirm-parent!)
            (reply-ok msg)))))
 
 (set-meta-method! :parent handle-node-parent)

@@ -382,8 +382,14 @@
           ((equal? (car (car table)) verb) (cdr (car table)))
           (else (loop (cdr table))))))
 
+; Optional pre-dispatch hook. The node layer (/ma/node/0.0.1) overrides this to
+; repair a parent handshake that a dropped message left behind; an actor that
+; does not extend a node keeps the no-op.
+(define (before-dispatch! msg) #f)
+
 (define (on-message msg)
   (begin-ctx-prop-changes!)
+  (before-dispatch! msg)
   (let* ((term (msg-content msg))
           (verb (verb-of term))
           (args (args-of term))

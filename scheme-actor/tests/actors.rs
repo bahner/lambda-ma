@@ -1195,6 +1195,9 @@ fn trigger_env() -> Rc<ma_scheme_actor::env::Env> {
               (make-map
                 "did:ma:alice" (make-map "actor" "did:ma:alice" "nick" "Alice" "name" "Alice" "kind" "agent" "protocol" "/ma/agent/0.0.1")
                 "did:ma:bob" (make-map "actor" "did:ma:bob" "nick" "Bob" "name" "Bob" "kind" "agent" "protocol" "/ma/agent/0.0.1")))))
+        ; The trigger is already placed and acknowledged by its parent, so the
+        ; handshake repair hook stays quiet during the rule updates under test.
+        (set! parent-confirmed? #t)
         "#,
         &env,
     )
@@ -4225,6 +4228,73 @@ fn room_move_result_removes_the_traveller_and_hands_over_the_ctx() {
 
     assert!(!eval_bool(
         "(map-has-key? (children-map) \"did:ma:alice\")",
+        &env
+    ));
+}
+
+#[test]
+fn room_move_entry_keeps_the_travellers_actor_ctx() {
+    let env = room_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#room");
+    config.insert("kind".to_string(), "/ma/room/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    eval_all(
+        r#"
+        (set! move-grants
+          (map-set move-grants "did:ma:runtime#duckie"
+            (make-map "traverseId" "t1" "key" "k1"
+                      "arrive" "You arrive."
+                      "oarrive" "arrives.")))
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#duckie",
+            "did:ma:runtime#room",
+            eval_all(
+                r#"(list :enter (make-map
+                    "actor" "did:ma:runtime#duckie"
+                    "parent" "did:ma:runtime#room"
+                    "kind" "agent"
+                    "protocol" "/ma/scheme/agent/0.0.1"
+                    "name" "Rubber Duckie"
+                    "nick" "Duckie"
+                    "description" "A curious rubber duck."
+                    "traverseId" "t1"
+                    "key" "k1"))"#,
+                &env,
+            )
+            .unwrap(),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    // An agent that walks a passage stays an agent in the destination's
+    // children; only a bare DID gets the synthesised h00man presence.
+    assert_eq!(
+        eval_str(
+            "(ctx-text (child-ctx \"did:ma:runtime#duckie\") \"kind\")",
+            &env
+        ),
+        "agent"
+    );
+    assert_eq!(
+        eval_str(
+            "(ctx-text (child-ctx \"did:ma:runtime#duckie\") \"parent\")",
+            &env
+        ),
+        "did:ma:runtime#room"
+    );
+    assert!(!eval_bool(
+        "(map-has-key? (child-ctx \"did:ma:runtime#duckie\") \"traverseId\")",
+        &env
+    ));
+    assert!(!eval_bool(
+        "(map-has-key? (child-ctx \"did:ma:runtime#duckie\") \"key\")",
         &env
     ));
 }

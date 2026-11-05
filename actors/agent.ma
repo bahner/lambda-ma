@@ -102,6 +102,10 @@
 ; The source room already removed us and the destination holds a grant for
 ; this traversal; present the key to complete it. A foreign traverseId is an
 ; abandoned walk and must be ignored, not retried.
+;
+; The destination is declared as pending-parent before the :enter: its :child
+; ack is the confirmation that commits the move. Without that pending value
+; the ack is refused and this agent keeps naming the room it just left.
 (define (complete-travel! ctx)
   (let ((tid (ctx-text ctx "traverseId"))
         (dest (ctx-text ctx "exit"))
@@ -113,11 +117,14 @@
           (set! travel-id "")
           (if (and (not (non-empty-string? deny))
                    (non-empty-string? dest))
-              (ma-send! (canonical-actor dest)
-                        (list :enter
-                              (map-set (map-set (node-ctx-for-parent dest)
-                                                "traverseId" tid)
-                                       "key" key)))
+              (begin
+                (node-unconfirm-parent!)
+                (set-node-pending-parent! dest)
+                (ma-send! (canonical-actor dest)
+                          (list :enter
+                                (map-set (map-set (node-ctx-for-parent dest)
+                                                  "traverseId" tid)
+                                         "key" key))))
               #f)))))
 
 ; Direct entry to a room whose DID-URL is already known, as used by the
@@ -249,10 +256,25 @@
 ; idempotent within one runtime process.
 (define (agent-schedules!) #f)
 
+; A :start announcement can be dropped while the room is still loading (the
+; runtime registers an entity only after its :start has run). Ask for one
+; delayed retry so recovery is prompt; node.ma's before-dispatch! keeps
+; re-announcing on ordinary traffic until the parent acknowledges, so this
+; one-shot is a promptness aid, not the repair mechanism. The started-at guard
+; keeps it one-shot per runtime process.
+(define (agent-phone-home-schedule!)
+  (let ((key "schedule:phone-home:started-at"))
+    (if (scheduled-this-runtime? key)
+        #f
+        (begin
+          (mark-scheduled! key)
+          (ma-send! (entity-url "scheduler") (list "phone-home" :in "15s" :phone-home))))))
+
 (define (on-signal term)
   (cond ((equal? (verb-of term) :start)
          (begin
            (announce-node-parent!)
+           (agent-phone-home-schedule!)
            (agent-schedules!)))
         ((equal? (verb-of term) :shutdown)
          (ma-save-state!))

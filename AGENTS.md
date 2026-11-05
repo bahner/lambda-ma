@@ -322,6 +322,27 @@ hand-rolled `(list :child ctx)` send alongside a `broadcast-room-ctx!`/
 `broadcast-ctx-to-children!` call — that duplication is exactly the kind of
 thing the DRY rule above exists to catch.
 
+### Startup handshake repair
+
+The runtime registers an entity only after its `:start` hook has run, so an
+announcement sent during `:start` can reach a parent that is still loading and
+be answered with `unknown entity fragment`. A room's roll-call cannot repair
+that, because it only contacts children it already knows. `node.ma` therefore
+tracks in memory whether the current parent has acknowledged it this load (a
+`:child` from the parent): until it has, `before-dispatch!` re-announces on
+every ordinary inbound message. The handshake is already required to be
+idempotent, so this only repairs a lost message. Replies are skipped so a missing
+parent cannot create an announce/error-reply loop. Agents also register one
+delayed `:phone-home` at `:start` as a promptness aid, not as the repair
+mechanism; do not add further timers or client-side retries for this case.
+
+A successful `:wander` must set `pending-parent` to the destination before its
+`:enter`, because the destination's `:child` ack is a *commit*; without the
+pending value the ack is refused and the agent keeps naming the room it just
+left. Movement also keeps the traveller's own ctx: `traveller-child-ctx` stores
+an agent as an agent, and only a bare-DID client gets the synthesised `h00man`
+presence.
+
 Ownership/claim state (`owner`, `set-owner!`, `recovery-secret`,
 `set-recovery-secret!`, `owner-caller?`) and the
 `:owner`/`:owner?`/`:set-recovery-secret`/`:claim` handler bodies

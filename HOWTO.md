@@ -163,6 +163,13 @@ room's `claim` command first. If nobody answers at all the swap is skipped and
 the existing children are kept, since that is far more likely to be a transport
 failure than a genuinely empty room.
 
+A roll-call only contacts the children the room already has, so it cannot
+re-attach a node the room has forgotten — for example an agent whose `:start`
+announcement reached the room before the room itself had loaded, or a move whose
+`:enter` was refused. Such a node keeps its cached parent and re-announces to it
+on its next message until the parent acknowledges, so it repairs the link by
+itself on the next scheduled or user-initiated action.
+
 ## Profile references
 
 - Normative contract: [ma-lambda-ma-v1.md](../ma-spec/runtime/ma-lambda-ma-v1.md)

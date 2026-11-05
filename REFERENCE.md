@@ -90,6 +90,18 @@ forged entity is born into its forger's hand (its genesis proposes itself to
 the forger). Owner-gated actions such as locking a container require a prior
 claim and never claim implicitly.
 
+A node's handshake is repaired until confirmed. The runtime registers an
+entity only after its `:start` hook has run, so an announcement sent from
+`:start` can reach a parent that is still loading and be lost as `unknown
+entity fragment`. `node.ma` remembers in memory whether the current parent has
+acknowledged it this load (a `:child` from the parent). Until it has, every
+ordinary inbound message first re-announces through `:parent`. Replies are
+skipped, so an unreachable parent cannot cause an announce/error-reply loop;
+after the ack the check is a no-op. The room cannot repair this itself with a
+roll-call, which only contacts children it already knows. Agents also register
+one delayed `:phone-home` at `:start` to make recovery prompt when the
+scheduler is already up.
+
 Two general props modulate relocation and visibility on every node:
 
 - `fixed: true` (set/cleared by the owner via `:prop`) — the node cannot be
@@ -319,6 +331,17 @@ room choose an available exit), and completes the returned `:move` answer with
 walk in flight, in memory, and ignores a result whose `traverseId` is not
 live. Its `:exits?` returns the exits from the room ctx cached in the last
 `:child` ack.
+
+Before that `:enter` the traveller sets the destination as its
+`pending-parent`. The destination's `:child` ack is a *commit*, and a commit is
+only accepted for the pending parent; without it the traveller would keep
+naming the room it just left while the destination already lists it.
+
+A room that admits a traveller through `:move` keeps the traveller's own ctx
+when it is a self-sent actor ctx (`traveller-child-ctx`), so an agent stays an
+agent and a thing stays a thing. Only a bare-DID client, whose movement ctx
+carries just `did`/`name`/`nick`, gets the synthesised `h00man` presence. The
+traversal-only `traverseId` and `key` fields are not stored in the child ctx.
 
 **Pending state.** A destination that accepts a delegated `:move` records
 `pending[did] = { traverseId, key, arrive, oarrive }`, in memory only, and the

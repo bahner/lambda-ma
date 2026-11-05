@@ -1279,10 +1279,21 @@ mod tests {
         )
         .unwrap();
 
-        // :parent announcement, then the three schedule registrations.
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 4);
+        // :parent announcement, then phone-home and the three behaviour
+        // schedules. The handshake is not confirmed in this test, so the
+        // phone-home retry is registered alongside them.
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 5);
         assert_eq!(
             eval_all("(get-prop \"sent-term:2\")", &env).unwrap(),
+            Value::list(vec![
+                Value::str("phone-home"),
+                Value::symbol(":in"),
+                Value::str("15s"),
+                Value::symbol(":phone-home"),
+            ])
+        );
+        assert_eq!(
+            eval_all("(get-prop \"sent-term:3\")", &env).unwrap(),
             Value::list(vec![
                 Value::str("quack"),
                 Value::symbol(":random"),
@@ -1291,7 +1302,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            eval_all("(get-prop \"sent-term:3\")", &env).unwrap(),
+            eval_all("(get-prop \"sent-term:4\")", &env).unwrap(),
             Value::list(vec![
                 Value::str("duck"),
                 Value::symbol(":random"),
@@ -1300,7 +1311,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            eval_all("(get-prop \"sent-term:4\")", &env).unwrap(),
+            eval_all("(get-prop \"sent-term:5\")", &env).unwrap(),
             Value::list(vec![
                 Value::str("wander"),
                 Value::symbol(":random"),
@@ -1311,7 +1322,7 @@ mod tests {
 
         // A second :start in the same runtime process must not re-register.
         eval_all("(on-signal :start)", &env).unwrap();
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 5);
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 6);
     }
 
     #[test]
@@ -3345,6 +3356,73 @@ mod tests {
     }
 
     #[test]
+    fn agent_wander_commits_the_destination_as_parent() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
+        crate::state::set_config(config);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        env.define(
+            Rc::from("room-msg"),
+            Value::Msg(sample_msg(
+                "did:ma:runtime#concourse",
+                "did:ma:runtime#duckie",
+            )),
+        );
+        env.define(
+            Rc::from("garden-msg"),
+            Value::Msg(sample_msg("did:ma:runtime#garden", "did:ma:runtime#duckie")),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all(
+            r#"
+            ((find-method :wander) '() msg)
+            ((find-method :move)
+             (list (make-map "traverseId" "42"
+                             "exit" "did:ma:runtime#garden"
+                             "key" "k-7"))
+             room-msg)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        // The destination is pending until it confirms with :child.
+        assert_eq!(
+            eval_str("(node-pending-parent)", &env),
+            "did:ma:runtime#garden"
+        );
+
+        eval_all(
+            r#"
+            ((find-method :child)
+             (list (make-map "actor" "did:ma:runtime#duckie"
+                             "parent" "did:ma:runtime#garden"
+                             "kind" "agent"
+                             "protocol" "/ma/scheme/agent/0.0.1"
+                             "name" "Rubber Duckie"
+                             "nick" "Duckie"
+                             "description" "A duck."))
+             garden-msg)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        assert_eq!(eval_str("(node-parent)", &env), "did:ma:runtime#garden");
+        assert!(eval_bool("parent-confirmed?", &env));
+    }
+
+    #[test]
     fn agent_move_result_ignores_a_foreign_traverse_id() {
         let env = agent_env();
         install_send_reply_recorders(&env);
@@ -3363,7 +3441,6 @@ mod tests {
             &env,
             "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
         );
-
         eval_all(
             r#"
             ((find-method :wander) '() msg)
@@ -3535,6 +3612,9 @@ mod tests {
                 ]),
             )),
         );
+        // The parent handshake is already confirmed, so only the prop change
+        // itself re-announces.
+        eval_all("(set! parent-confirmed? #t)", &env).unwrap();
         eval_all("(on-message prop_msg)", &env).unwrap();
 
         assert_eq!(eval_str("(nick)", &env), "shiny lamp");
@@ -3591,6 +3671,9 @@ mod tests {
                 ]),
             )),
         );
+        // The parent handshake is already confirmed, so only the prop change
+        // itself re-announces.
+        eval_all("(set! parent-confirmed? #t)", &env).unwrap();
         eval_all("(on-message prop_msg)", &env).unwrap();
 
         // The change re-announces to the parent room so its stored child ctx
@@ -3652,6 +3735,9 @@ mod tests {
                 ]),
             )),
         );
+        // The parent handshake is already confirmed, so only the prop change
+        // itself re-announces.
+        eval_all("(set! parent-confirmed? #t)", &env).unwrap();
         eval_all("(on-message prop_msg)", &env).unwrap();
 
         // The change re-announces to the parent room so its stored child ctx
@@ -3672,6 +3758,74 @@ mod tests {
             eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
             Value::symbol(":ok"),
         );
+    }
+
+    #[test]
+    fn node_reannounces_a_dropped_startup_handshake_until_confirmed() {
+        let env = thing_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#lamp".to_string());
+        crate::state::set_config(config);
+
+        eval_all(
+            r#"
+            (set-prop! "parent" "did:ma:runtime#inventory")
+            (set-prop! "name" "lamp")
+            (set-prop! "nick" "lamp")
+            (set-prop! "description" "A brass lamp.")
+            "#,
+            &env,
+        )
+        .unwrap();
+        env.define(
+            Rc::from("silent_msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:runtime#scheduler",
+                "did:ma:runtime#lamp",
+                Value::symbol(":noop"),
+            )),
+        );
+
+        // Nothing has acknowledged the swallowed :start announcement, so an
+        // ordinary message retries it before doing anything else.
+        eval_all("(on-message silent_msg)", &env).unwrap();
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:1\")", &env),
+            "did:ma:runtime#inventory"
+        );
+        assert!(eval_bool(
+            "(equal? (car (get-prop \"sent-term:1\")) :parent)",
+            &env
+        ));
+
+        // The parent now acknowledges; the retry stops for good.
+        let ack_ctx = eval_all(
+            r#"(make-map "actor" "did:ma:runtime#lamp"
+                          "parent" "did:ma:runtime#inventory"
+                          "kind" "thing"
+                          "protocol" "/ma/thing/0.0.1"
+                          "name" "lamp"
+                          "nick" "lamp"
+                          "description" "A brass lamp.")"#,
+            &env,
+        )
+        .unwrap();
+        env.define(
+            Rc::from("ack_msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:runtime#inventory",
+                "did:ma:runtime#lamp",
+                Value::list(vec![Value::symbol(":child"), ack_ctx]),
+            )),
+        );
+        eval_all("(on-message ack_msg)", &env).unwrap();
+        assert!(eval_bool("parent-confirmed?", &env));
+
+        eval_all("(on-message silent_msg)", &env).unwrap();
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
     }
 
     #[test]
@@ -6075,6 +6229,7 @@ mod tests {
             )),
         );
 
+        eval_all("(set! parent-confirmed? #t)", &env).unwrap();
         eval_all("(on-message owner_msg)", &env).unwrap();
         assert_eq!(
             eval_str("(get-prop \"sent-target:1\")", &env),
