@@ -243,8 +243,10 @@
 
 ; Schedules are runtime-process state: a restart discards every registered job,
 ; so recurring work is re-registered from :start, which fires on every load
-; (ma-schedules-v1 §2.2/§6). Concrete agents extend this hook; their schedule
-; helpers stay idempotent within one runtime process.
+; (ma-schedules-v1 §2.2/§6). Concrete agents extend this hook and also invoke
+; it at the end of their own source, so registration does not depend on the
+; lifecycle signal alone; their started-at guards make the two paths
+; idempotent within one runtime process.
 (define (agent-schedules!) #f)
 
 (define (on-signal term)

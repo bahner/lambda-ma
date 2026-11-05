@@ -624,6 +624,11 @@ mod tests {
     #[test]
     fn on_message_duck_parent_report_does_not_treat_msg_as_list() {
         reset();
+        // duck.ma registers its schedules while its source is evaluated.
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("started_at".to_string(), "0".to_string());
+        crate::state::set_config(config);
         let behaviour = [
             include_str!("../stdlib.ma"),
             include_str!("../actor.ma"),

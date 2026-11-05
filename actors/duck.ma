@@ -35,9 +35,10 @@
           (mark-scheduled! key)
           (ma-send! (entity-url "scheduler") (list "wander" :random 600 :wander))))))
 
-; The runtime does not persist schedules, and :start fires on every load, so
-; register there rather than at load time; concrete agents only supply the
-; registrations. Helpers stay idempotent within one runtime process.
+; The runtime does not persist schedules, so register on every :start. The
+; same hook is also invoked at the end of this source: a behaviour reload
+; re-evaluates it, and the started-at guard keeps the two paths idempotent
+; within one runtime process.
 (define (agent-schedules!)
   (begin
     (duck-schedule-quack!)
@@ -76,3 +77,4 @@
     (duck-say msg "quack")))
 
 (duck-defaults!)
+(agent-schedules!)

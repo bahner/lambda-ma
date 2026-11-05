@@ -187,12 +187,22 @@ mod tests {
 
     fn duck_env() -> Rc<Env> {
         let env = agent_env();
+        // duck.ma registers its schedules at load, so it needs the runtime
+        // config a real plugin load always supplies.
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("started_at".to_string(), "0".to_string());
+        crate::state::set_config(config);
         eval_all(include_str!("../../actors/duck.ma"), &env).unwrap();
         env
     }
 
     fn rms_env() -> Rc<Env> {
         let env = agent_env();
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("started_at".to_string(), "0".to_string());
+        crate::state::set_config(config);
         eval_all(include_str!("../../actors/rms.ma"), &env).unwrap();
         env
     }
@@ -1212,6 +1222,33 @@ mod tests {
                 Value::Int(600),
                 Value::symbol(":duck"),
             ])
+        );
+        assert_eq!(
+            eval_all("(get-prop \"sent-term:3\")", &env).unwrap(),
+            Value::list(vec![
+                Value::str("wander"),
+                Value::symbol(":random"),
+                Value::Int(600),
+                Value::symbol(":wander"),
+            ])
+        );
+    }
+
+    #[test]
+    fn duck_registers_schedules_when_its_source_loads() {
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("started_at".to_string(), "7".to_string());
+        crate::state::set_config(config);
+
+        eval_all(include_str!("../../actors/duck.ma"), &env).unwrap();
+
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 3);
+        assert_eq!(
+            eval_all("(get-prop \"sent-target:1\")", &env).unwrap(),
+            Value::str("did:ma:runtime#scheduler")
         );
         assert_eq!(
             eval_all("(get-prop \"sent-term:3\")", &env).unwrap(),

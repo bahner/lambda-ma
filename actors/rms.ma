@@ -83,8 +83,8 @@
           (mark-scheduled! key)
           (ma-send! (entity-url "scheduler") (list "fortune" :random 60 :fortune))))))
 
-; The runtime does not persist schedules and the entity :init payload fires
-; only on the very first load, so register on every :start instead.
+; The runtime does not persist schedules, so register on every :start. The
+; same hook is also invoked at the end of this source (see duck.ma).
 (define (agent-schedules!)
   (rms-schedule-fortune!))
 
@@ -110,3 +110,5 @@
           (begin
             (ma-send! p (list :say fortune))
             (reply-ok msg))))))
+
+(agent-schedules!)
