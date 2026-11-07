@@ -50,27 +50,29 @@ the optional stored unlock secret, allowing any caller holding that value to
 call `:unlock <secret>`. The owner can always call `:unlock` without a secret;
 bare `:lock` is idempotent and preserves an existing stored secret.
 
-## Exit locks
+## Passage locks
 
-An exit is a single top-level node with two hardcoded endpoints, `src` and
-`dst`; each room references it by a cosmetic local name in its own `exits` map.
-Its owner or its source room may lock it directly with `:lock <secret>`. Any
-caller holding that secret, or the runtime global owner key, may `:unlock
-<secret>`, which opens the exit for everyone (a lock is global, never per
-player). Exits have no owner bypass: the owner and the source room present a
-key too, so the gate is testable. A locked passage answers a move with
-`[:deny, reason]`; the source room fires the `nogo` event (the `nogo_msg` prop,
-default `This is not the way.`), and the traveller stays in the source room.
+A passage is a single top-level node with two hardcoded endpoints, `entrance`
+and `exit`; each room references it by a cosmetic local name in its own `exits`
+map. Its owner or its `entrance` room may lock it directly with `:lock
+<secret>`. Any caller holding that secret, or the runtime `global_key`, may
+`:unlock <secret>`, which opens the passage for everyone (a lock is global, never
+per player). There is no owner unlock bypass: the owner and the `entrance` room
+present the secret too, so the gate is testable. A locked passage answers a move
+with a `deny` field at once; the source room broadcasts the `nogo` event (the
+`nogo_msg` prop, default `This is not the way.`) and sends the traveller a
+`:move` carrying `deny`, and the traveller stays in the source room.
 
 ## Traversal
 
 Walking a passage is `:move` → `:move` → `:enter` → `:ok`. The traveller sends
 `:move { direction, traverseId }` to the room, which sends `:move <move-ctx>` to
 the passage. The passage routes and authorises: it sends `:move <move-ctx>` to
-the destination, follows `[:entrance, <room>]` redirects, and answers the source
-room with `{ traverseId, exit, key, entrance }`. The source room then hands the
-traveller `{ exit, key }`, and the traveller enters the destination with
-`:enter <move-ctx>`. The passage never moves anyone; it orchestrates.
+the destination, follows a `:move` answer whose `exit` names a different room as
+a bounded on-runtime redirect, and answers the source room with `{ traverseId,
+exit, key, entrance }`. The source room then hands the traveller `{ exit, key }`,
+and the traveller enters the destination with `:enter <move-ctx>`. The passage
+never moves anyone; it orchestrates.
 
 An actor can be its own traveller. An agent's `:wander [direction]` mints the
 `traverseId`, sends the walk ctx to its current room (omitting `direction` lets
@@ -85,14 +87,14 @@ the named direction; other occupants only see the narration.
 
 A room is public unless `public` is `false`. A room created by `:dig` starts
 `public: false` (under construction), so travellers need a key until its
-builder makes it public. A private room always needs a key for `:enter` — a
-room key, a key issued for a live traversal, or the runtime's break-glass
-`global_key` — for owner and traveller alike (there is no bypass by owner
-identity, so gating is testable). `:dig` mints the new room's admission key and
-reports it. Registration and admission are separate: a room's `exits` map
-decides only what it shows, never who may enter. The `global_key` is
-daemon-local: set it in the runtime's `ma.yaml`, where it is protected from
-CRUD, and it is injected into the actor config map read by
+builder makes it public. A private room always needs a key for `:enter` — a key
+issued for a live traversal, or the runtime's break-glass `global_key` — for
+owner and traveller alike (there is no bypass by owner identity, so gating is
+testable). `:dig` mints the new passage's lock secret and reports it; that
+secret opens the passage, not the room. Registration and admission are separate:
+a room's `exits` map decides only what it shows, never who may enter. The
+`global_key` is daemon-local: set it in the runtime's `ma.yaml`, where it is
+protected from CRUD, and it is injected into the actor config map read by
 `(ma-get-config-key "global_key")`.
 
 A DID that already holds committed presence in the room is re-admitted without
@@ -102,11 +104,12 @@ already present still needs a key.
 
 ## Replies and events
 
-Actor inspection and control use RPC replies. World narration uses `:print`:
-arrival, departure, speech, emotes, ambient room narration (`:narrate`), and
-movement and visible actor transfer are room broadcasts. A client-side command
-library may send direct room RPC, but it does not proxy commands or generate a
-second narrative for an acknowledged action.
+Actor inspection and control use RPC replies. World narration uses the
+`[:event, …]` envelope: arrival, departure, speech, emotes, ambient room
+narration (`:narrate`), and movement and visible actor transfer are room
+broadcasts. `[:print, text]` is only a direct, non-broadcast notice. A client-side
+command library may send direct room RPC, but it does not proxy commands or
+generate a second narrative for an acknowledged action.
 
 ## Ctx rules
 

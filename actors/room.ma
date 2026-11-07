@@ -1517,8 +1517,9 @@
             (else
              (reply-to-sender msg (string-append "Unknown agent or thing: " token)))))))
 
-; Register an exit dug from the far side. An exit is a top-level node with hardcoded
-; src/dst; each room keeps only its own `exits` map of local name -> exit DID-URL,
+; Register an exit dug from the far side. A passage is a top-level node with
+; hardcoded `entrance`/`exit` endpoints; each room keeps only its own `exits`
+; map of local name -> passage DID-URL,
 ; and that local name is purely cosmetic. `dig` mirrors a new passage into the
 ; destination room with this verb, so a non-owner may link a public room to a new
 ; passage without owning it.

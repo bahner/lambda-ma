@@ -79,7 +79,7 @@ secret replaces the old one immediately.
 @runtime#bag:unlock supersecret
 ```
 
-## Dig an exit
+## Dig a passage
 
 `dig <direction>` creates a passage and, unless `to` names an existing room
 DID-URL, a new room. The destination room may name the same passage with a
@@ -108,28 +108,35 @@ you can rename or `fill` it. Actor DIDs are deterministic per source room and
 direction, so a filled direction re-dug later reuses the same passage and room
 identity.
 
-## Lock an exit
+## Lock a passage
 
-An exit is one top-level two-ended node; a room references it by a cosmetic
-local name in its `exits` map. Its owner or its source room may lock it
-directly. The secret contract is the same as for containers: anyone holding the
-secret may unlock the exit, and a lock is global — locked is locked for
-everyone until it is unlocked again.
+A passage is one top-level two-ended node (`entrance` and `exit`); a room
+references it by a cosmetic local name in its `exits` map. Its owner or its
+`entrance` room may lock it directly. The secret contract is the same as for
+containers: anyone holding the secret may unlock the passage, and a lock is
+global — locked is locked for everyone until it is unlocked again. The owner has
+no unlock bypass; the `global_key` also opens it.
 
 ```text
 lock mirror with supersecret
 unlock mirror with supersecret
 ```
 
-`unlock mirror with supersecret` opens a locked exit for everyone; a following
-`go mirror` then walks through. Without the secret the exit blocks the way and
-narrates the refusal to the traveller as an in-world `:say` event, using the
-`nogo_msg` prop (default `This is not the way.`).
+`unlock mirror with supersecret` opens a locked passage for everyone; a
+following `go mirror` then walks through. Without the secret the passage refuses
+the move, the room broadcasts a `:nogo` event to the room and sends the
+traveller a `:move` carrying `deny`, using the `nogo_msg` prop (default `This is
+not the way.`).
 
-Exit narration props use the LambdaCore names (`leave_msg`, `oleave_msg`,
-`arrive_msg`, `oarrive_msg`, `nogo_msg`); the owner or the source room sets
-them with `:message <slot> <text>` or `:prop <key> <text>`. The short slot names
-are `leave`, `oleave`, `arrive`, `oarrive`, and `nogo`:
+An administrator can set `global_key: <secret>` in the runtime's `ma.yaml`. It is
+daemon-local and protected from CRUD; presenting it opens any locked passage and
+admits its holder to any private room.
+
+Passage narration props use the LambdaCore names (`leave_msg`, `oleave_msg`,
+`arrive_msg`, `oarrive_msg`, `nogo_msg`, `onogo_msg`); the owner or the
+`entrance` room sets them with `:message <slot> <text>` or
+`:prop <key> <text>`. The short slot names are `leave`, `oleave`, `arrive`,
+`oarrive`, `nogo`, and `onogo`:
 
 ```text
 prop mirror nogo_msg None shall pass!

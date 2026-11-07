@@ -45,12 +45,12 @@ exists.
   views, not stored collections. They must derive their results lazily by
   filtering or iterating over `children`.
 
-  Exits are the deliberate structural exception. An exit is a top-level node
-  with two hardcoded endpoints, `src` and `dst`; it has no parent and is a child
-  of neither room. Each room keeps a separate `exits` map (local name → exit
-  DID-URL), published in its ctx as `exits`. That local name is purely cosmetic:
-  it is the word a player types, not authoritative room membership. `exits?`
-  derives from this map, never from `children`. One exit per passage means one
+  Passages are the deliberate structural exception. A passage is a top-level
+  node with two hardcoded endpoints, `entrance` and `exit`; it has no parent and
+  is a child of neither room. Each room keeps a separate `exits` map (local name
+  → passage DID-URL), published in its ctx as `exits`. That local name is purely
+  cosmetic: it is the word a player types, not authoritative room membership.
+  `exits?` derives from this map, never from `children`. One passage means one
   lock, never one per player.
 
   Walking a passage is `:move` → `:move` → `:enter` → `:ok`. The traveller sends
@@ -58,7 +58,7 @@ exists.
   and authorises only — the traveller performs the move. Every movement carries
   a `traverseId` minted by the traveller, and every hop ignores a result whose
   `traverseId` does not match its live movement. A delegated `:enter`
-  (`msg.from` is the exit) authorises but MUST NOT commit presence; only
+  (`msg.from` is the passage) authorises but MUST NOT commit presence; only
   `msg.from` equal to `ctx.did` may commit. `:entrance` redirects are followed
   only within the destination's own runtime and only within the hop limit.
 
@@ -71,16 +71,16 @@ exists.
   only ever dispatches back to the fragment that registered the schedule.
 
   Registration and admission are separate. A room's `exits` map decides what it
-  shows; its keys decide who enters. One passage is one exit object, so it has
+  shows; its keys decide who enters. One passage is one object, so it has
   one lock. A room's `public` prop decides whether it admits directly or
-  requires a key. A private room always needs a key (a room key, a key issued
-  for the live traversal, or the runtime's break-glass `global_key`); there is
-  no bypass by owner identity, so gating is testable. A DID that already holds
-  committed presence is re-admitted without a key, because that presence is the
-  claim; the key is only required for a fresh admission. `global_key` is
-  daemon-local: set it in the runtime's `ma.yaml`, never over CRUD. A room
-  created by `:dig` starts `public: false` ("under construction"), and `:dig`
-  reports that room's admission key.
+  requires a key. A private room always needs a key (a key issued for the live
+  traversal, or the runtime's break-glass `global_key`); there is no bypass by
+  owner identity, so gating is testable. A DID that already holds committed
+  presence is re-admitted without a key, because that presence is the claim; the
+  key is only required for a fresh admission. `global_key` is daemon-local: set
+  it in the runtime's `ma.yaml`, never over CRUD. A room created by `:dig`
+  starts `public: false` ("under construction"), and `:dig` reports the new
+  passage's lock secret.
 
   `roll-call-children` is the deliberate transient exception. While a
   roll-call is active it is a temporary working map containing children that
@@ -135,7 +135,7 @@ so the ctx can be re-generated and broadcast. It does not create a separate
 ctx declaration (`node-ctx-prop-keys` in `scheme-actor/node.ma`): adding a
 prop-backed attribute to that declaration is sufficient for a `set-prop!`
 change to re-announce. Kind files extend the same global list with their own
-keys — `src`/`dst` for exits, `ctx:rev`/`children`/`exits` for rooms and
+keys — `entrance`/`exit` for passages, `ctx:rev`/`children`/`exits` for rooms and
 containers — never by duplicating the node keys.
 
 Consequences:
@@ -174,10 +174,11 @@ be named or extended with `dig`.
 
 Use `ma-reply!` for getters, setters, configuration, introspection, metadata,
 validation, and errors. The runtime is an authoritative actor/data layer; it
-never promises a client-side presentation surface. `:print` and other eventy
-traffic are a Operator/visualisation concern: they are the client-side stream that a
-human workstation consumes to show an in-world event such as arrival,
-departure, speech, emotes, movement, and transfer. A runtime actor may answer a
+never promises a client-side presentation surface. `[:event, …]` traffic is a
+Operator/visualisation concern: it is the client-side stream that a human
+workstation consumes to show an in-world event such as arrival, departure,
+speech, emotes, movement, and transfer (`[:print, text]` is a direct,
+non-broadcast notice). A runtime actor may answer a
 technical RPC with `:ok`, but the user-visible event shape is not part of the
 authoritative wire contract owned by the actor library.
 

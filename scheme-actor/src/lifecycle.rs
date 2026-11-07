@@ -56,8 +56,8 @@ mod host_ipfs {
 
 /// Read the well-known, runtime-assigned config keys (ma-runtime-v1.md
 /// §14.3 — `self`/`id`/`kind`/`cid`/`behaviour`/`runtime`/`iroh_node_id`/
-/// `started_at`/`parent`) out of the Extism plugin's own config map and
-/// hand them to `state::set_config` so `ma-get-config-key` (§9.1) can
+/// `started_at`/`parent`/`global_key`) out of the Extism plugin's own config
+/// map and hand them to `state::set_config` so `ma-get-config-key` (§9.1) can
 /// read them. Absent keys (e.g. `behaviour`/`parent` for an entity with
 /// neither) are simply not inserted. Idempotent and cheap — safe to call
 /// on every `on_signal` invocation rather than tracking "already loaded"
@@ -74,6 +74,7 @@ fn load_config() {
         "iroh_node_id",
         "started_at",
         "parent",
+        "global_key",
         "root",
         "scheduler",
         "start",

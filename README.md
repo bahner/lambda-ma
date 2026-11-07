@@ -39,23 +39,24 @@ Claimed containers support owner-controlled locks. An owner may use `:lock` or
 `:unlock`; `:lock <secret>` additionally grants anyone with that secret access
 to `:unlock <secret>`, until the owner replaces it with another `:lock` call.
 
-An exit is one top-level two-ended node; a room references it by a cosmetic
+A passage is one top-level two-ended node; a room references it by a cosmetic
 local name in its own `exits` map. A dug passage is named separately by each
 room: `dig down to "Top of a very large tree" back up` names it `down` here
 and `up` in the new room, and a plain `dig down` names it `down` at both ends.
 `dig <passage-did-url> <name>` renames this room's local entry later without
-touching the passage or the far room. Exits use the same `:lock <secret>` contract
-as containers, addressed directly: the owner or the source room locks it, and a
-traveller holding the secret presents it with `unlock <direction> with <secret>`
-to open the exit (a lock is global: locked is locked, unlocked is unlocked, for
-everyone).
+touching the passage or the far room. Passages use the same `:lock <secret>`
+contract as containers, addressed directly: the owner or the `entrance` room
+locks it, and a traveller holding the secret presents it with
+`unlock <direction> with <secret>` to open the passage (a lock is global: locked
+is locked, unlocked is unlocked, for everyone). There is no owner unlock
+bypass; the runtime `global_key` also opens it.
 
 Walking a passage, `go <direction>`, sends `:move` to the room, which sends `:move`
-to the exit. The exit routes and authorises; the destination answers with a key
+to the passage. The passage routes and authorises; the destination answers with a key
 and the traveller enters with it. Every movement carries a `traverseId` minted
 by the traveller, so a late answer to an abandoned move is ignored. A public
 room admits directly; a room with `public: false` requires a key, so nobody can
-jump in. One passage is one exit object: registering it in both endpoint rooms
+jump in. One passage is one object: registering it in both endpoint rooms
 is what makes it two-way.
 
 The normative contract is

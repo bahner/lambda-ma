@@ -29,21 +29,24 @@ The root itself is a hardcoded local DID-URL and is not an entry in this map.
 
 There is no identity entity. The bare controlling DID is `msg.from`.
 
-Every `:enter` carries a movement ctx; there is no bare or argument-free form.
+A direct `:enter` takes an optional self-sent actor ctx or nick string and
+carries no `traverseId`. A traversal `:enter` carries a movement ctx. There is
+no argument-free traversal form.
 
 | Receiver | Verb | Result |
 | --- | --- | --- |
-| room | `:enter <move-ctx>` | Commits presence when `msg.from` equals `ctx.did` and replies with the DID ctx: `did`, `parent`, `name`, `nick`, `description`, `rev`. A delegated form authorises only and never commits. A public room admits directly; a private room requires a `key` equal to a room key, to `pending[did].key` for the same `traverseId`, or to `global_key`. A DID that already holds committed presence is re-admitted without a key: a repeat entry is a presence refresh, not a new admission. |
+| room | `:enter <move-ctx>` | Commits presence when `msg.from` is the traveller and replies with the committed child ctx: `actor`/`did`, `parent`, `name`, `nick`, `description`, `rev`. A delegated form authorises only and never commits; the room replies `:ok` and sends the issued key back to the passage in a `:move`. A public room admits directly; a private room requires a `key` equal to `pending[did].key` for the same `traverseId`, or to `global_key`. A DID that already holds committed presence is re-admitted without a key: a repeat entry is a presence refresh, not a new admission. |
 | room | `:move <move-ctx>` | Movement. A walk request from a present traveller is forwarded to the passage; the passage's answer removes the traveller and hands it the move ctx; a delegated `:move` (`exit` names this room) issues a key and commits nothing. |
-| room | `:dig <direction> [to <room-or-name>] [back <direction>] [with <code>]` | Owner-only. Creates a passage and, when `to` names no DID-URL, a new room. `back` is the local name the destination room gives the same passage; it defaults to `<direction>`, so the two ends need not share a word. Replies `Dug <direction> to <room> with key <key>`, then broadcasts `:dig <digger-ctx> <direction>` once the passage is installed. The digger's client follows that broadcast by walking the direction. |
+| room | `:dig <direction> [to <room-or-name>] [back <direction>] [with <code>]` | Owner-only. Creates a passage and, when `to` names no DID-URL, a new room. `back` is the local name the destination room gives the same passage; it defaults to `<direction>`, so the two ends need not share a word. Replies `Dug <direction> to <room> with key <key>` (the new passage's lock secret), then broadcasts `[:event, :dig, <digger-ctx>, <direction>]` once the passage is installed. The digger's client follows that broadcast by walking the direction. |
 | room | `:dig <passage-did-url> <name>` | Owner-only. Re-binds a passage in this room's `exits` map under `<name>`, dropping that passage's previous local name. A local rename only: the passage, its lock, and the far room are untouched, and the two rooms name the passage independently. |
 | room | `:exit <name> <passage-did-url>` | Binds a local (cosmetic) name to an existing passage in this room's `exits` map; the destination side of a dig uses it. Registering the same passage again replaces its local name. |
 | room | `:look`, `:who?`, `:occupants?`, `:things?`, `:exits?` | Direct room presentation. |
 | room | `:say`, `:emote` | Broadcasts an in-world event to present DID identities. |
-| room | `:narrate <text>` | Owner-only ambient narration. |
+| room | `:narrate <text>` | Ambient narration, authorised for the owner, `#scheduler`, or the designated `trigger` child. |
+| room | `:narrate-to <did> <text>` | The same narration delivered to one child. |
 | passage | `:move <move-ctx>` | Routes a movement and relays the destination's answer to the `entrance` room, adding `entrance` back onto the answer. Only the `entrance` room may start one. |
-| passage | `:to?` | The far end relative to the caller, or `"(none)"`. |
-| passage | `:locked?`, `:lock [secret]`, `:unlock [secret]` | Lock state. |
+| passage | `:to? <from-room>` | The far end given the caller's room, or `"(none)"`. |
+| passage | `:locked?`, `:lock [secret]`, `:unlock <secret>` | Lock state. `:unlock` requires the lock secret or the runtime `global_key`; the owner has no bypass. |
 | passage | `:message <slot> <text>` | Sets a narration proposal by short slot. |
 | root | `:ctx?`, `:register` | Runtime service ctx and subscriber registration. |
 | root | `:enter <move-ctx>` | Redirects: replies `[:entrance, <start-room>]`, or `[:deny, reason]` when no start room is configured. Never `[:ok, …]`. |
@@ -53,8 +56,9 @@ Every node answers the standard read-only getters `:name?`, `:nick?`, and
 
 A client accepts entry context only when the reply corresponds to its newest
 entry request and originates from the requested room. It also accepts a `:move`
-carrying a live `traverseId`, and `[:narrate, { traverseId, text }]` from a
-passage in the current room's `exits` map.
+carrying a live `traverseId`, and `[:event, :narrate, <text>]` from the current
+room. Passage narration, when present, must come from a passage in the current
+room's `exits` map and carry the live `traverseId`.
 
 Clients leave a room with argument-free `:leave`. A client that commits
 presence in a different room SHOULD say goodbye to the room it was in with the
@@ -70,11 +74,11 @@ argument-free `:leave`.
 
 `/ma/node/0.0.1` provides one persisted `children` map keyed by each node's
 DID or full actor DID-URL. Rooms filter that map for bare-DID clients, agents,
-things, and triggers. Exits are not children: an exit is a top-level node with
-hardcoded `src`/`dst` endpoints, and each room keeps a separate `exits` map of
-local name → exit DID-URL published alongside `children` in its ctx.
-things, containers, and exits. A bare DID has no identity entity, but remains
-a node in the room hierarchy.
+things, and triggers. Passages are not children: a passage is a top-level node
+with hardcoded `entrance`/`exit` endpoints, and each room keeps a separate
+`exits` map of local name → passage DID-URL published alongside `children` in
+its ctx. A bare DID has no identity entity, but remains a node in the room
+hierarchy.
 
 Parent changes are target-accepted: a child sends `:parent <ctx>`, the target
 confirms `:child <ctx>`, the child commits, then informs its old parent. Each
@@ -136,7 +140,7 @@ Two general props modulate relocation and visibility on every node:
   `:leave`, `:child-ctx`, `:dig`, `:say`, `:emote`), so no client ever
   learns of it. The trigger kind defaults to invisible; absent otherwise.
 
-Newly created entities (forge, dig, healed exits) are born with a
+Newly created entities (forge, dig, healed passages) are born with a
 kind-prefixed fragment — `<short-kind>-<random>`, e.g. `thing-7b75…`,
 `trigger-0cc8…`, `passage-…`, `room-…` — where the short kind is the protocol's
 penultimate segment (`/ma/thing/0.0.1` → `thing`). This groups fresh actors in
@@ -169,7 +173,7 @@ is sufficient — there is no second list to keep in sync.
 | Field | Type | Source |
 | --- | --- | --- |
 | `actor` | text (DID-URL) | the node's own address |
-| `kind` | text | `thing` / `agent` / `container` / `trigger` / `exit` / `room` |
+| `kind` | text | `thing` / `agent` / `container` / `trigger` / `passage` / `room` |
 | `protocol` | text | `/ma/…/0.0.1` |
 | `parent` | text (DID-URL) | the proposed or current parent |
 | `name` | text | `node-name` (default: actor) |
@@ -179,15 +183,15 @@ is sufficient — there is no second list to keep in sync.
 | `fixed` | boolean | `node-fixed?` — `#t` blocks all relocation |
 | `here` | text | current room DID-URL, `""` outside a room |
 
-### Exit ctx
+### Passage ctx
 
-An exit is a top-level node with two hardcoded endpoints. `extend-node-ctx` in
+A passage is a top-level node with two hardcoded endpoints. `extend-node-ctx` in
 `actors/passage.ma` adds:
 
 | Field | Type | Source |
 | --- | --- | --- |
-| `src` | text | one endpoint room's DID-URL |
-| `dst` | text | the other endpoint room's DID-URL |
+| `entrance` | text | the room the traveller comes from |
+| `exit` | text | the room the traveller goes to |
 
 ### Room ctx
 
@@ -202,7 +206,7 @@ An exit is a top-level node with two hardcoded endpoints. `extend-node-ctx` in
 | `rev` | number | ctx revision, bumped on every broadcast |
 | `name` / `nick` / `description` | text | room identity |
 | `children` | map | `actor → child-ctx`, **visible children only** — `visible: false` children are never published |
-| `exits` | map | local name → exit DID-URL; exits are not children and are always listed |
+| `exits` | map | local name → passage DID-URL; passages are not children and are always listed |
 
 ### h00man / direct-DID ctx
 
@@ -252,8 +256,8 @@ The algorithm is a shadow-map swap:
    untouched, so a node under roll-call keeps serving its current tree.
 1. Children need no roll-call-specific logic. `:roll-call-child` makes a node
    re-announce to its own cached parent with the ordinary `:parent <ctx>`, so
-   the pinger's identity is irrelevant and the answer is a plain RPC with no
-   parenting side effects.
+   the answer is a plain RPC with no parenting side effects. The request must
+   come from the current parent; the pinger's identity is the authorisation.
 1. While the roll-call is active, every `remember-child!` writes into both the
    live map and the shadow map, and every `forget-child!` deletes from both.
    Because that is the single choke point for admission, a node that *arrives*
@@ -300,7 +304,7 @@ immediately, even if the container is already locked. Bare `:lock` leaves an
 existing secret unchanged; a container locked without a secret can only be
 unlocked by its owner.
 
-## Exit locks
+## Passage locks
 
 A passage is a single top-level node with ends `entrance` and `exit`; each
 endpoint room registers the same object in its own `exits` map under its own
@@ -409,10 +413,11 @@ The props are `leave_msg`, `oleave_msg`, `arrive_msg`, `oarrive_msg`,
 `nogo_msg`, and `onogo_msg`, set with `:message <slot> <text>` or
 `:prop <key> <text>`.
 
-Passage narration is free-form text describing the journey itself. The passage
-sends it directly to the traveller, carrying the movement id. A client accepts
-it only from a passage in its current room's `exits` map with a matching live
-`traverseId`.
+Passage narration is free-form text describing the journey itself. The
+reference room currently sends an `[:event, :narrate, <text>]` notice directly
+to the arriving traveller, composed from the traversal grant's `arrive` value. A
+passage-originated narration, when implemented, must be accepted only from a
+passage in the current room's `exits` map and must carry the live `traverseId`.
 
 ## Replies and events
 
@@ -420,10 +425,10 @@ Use `ma-reply!` for technical results: queries, metadata, configuration,
 structured values, validation, and errors. A room's `:look`, `:who?`,
 `:exits?`, and `:things?` responses are reply payloads, not print messages.
 
-Use `:print` only for world events. Rooms broadcast arrival, departure, speech,
+Use `[:event, …]` for world events. Rooms broadcast arrival, departure, speech,
 emotes, ambient narration, movement, and completed transfer narration to present
-bare DIDs. A technical bare `:ok` may acknowledge an action, but it is not
-narrative output.
+bare DIDs. `[:print, text]` is only a direct, non-broadcast notice. A technical
+bare `:ok` may acknowledge an action, but it is not narrative output.
 
 ## Build
 

@@ -1,8 +1,8 @@
-; Locked exit actor.
-; An exit is a top-level node with two hardcoded endpoints, `src` and `dst`.
-; It is NOT a child of either room: each room references it by DID-URL in its
-; own `exits` state (local name -> exit DID-URL), and that local name is purely
-; cosmetic. One exit per passage means one lock, never one per player.
+; Locked passage actor.
+; A passage is a top-level node with two hardcoded endpoints, `entrance` and
+; `exit`. It is NOT a child of either room: each room references it by DID-URL in
+; its own `exits` state (local name -> passage DID-URL), and that local name is
+; purely cosmetic. One passage means one lock, never one per player.
 
 (define (entrance) (get-prop "entrance"))
 (define (exit) (get-prop "exit"))
