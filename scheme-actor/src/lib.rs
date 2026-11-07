@@ -7996,7 +7996,7 @@ mod tests {
     #[test]
     fn trigger_listing_heals_poisoned_rule_from_old_behaviour() {
         // A poisoned rule — a non-atom method symbol left in memory by an
-        // older behaviour version — used to brick the actor: :triggers replies
+        // older behaviour version — used to brick the actor: :triggers? replies
         // with the raw stored list, so every reply and every ma-save-state!
         // failed with "cannot CBOR-encode a non-atom symbol". trigger-rules
         // now prunes invalid rules and writes the cleaned list back, so the
@@ -8021,7 +8021,7 @@ mod tests {
             Rc::from("msg"),
             Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#trigger-1")),
         );
-        eval_all(r#"((find-method :triggers) '() msg)"#, &env).unwrap();
+        eval_all(r#"((find-method :triggers?) '() msg)"#, &env).unwrap();
 
         // The reply is a clean, CBOR-encodable list — no non-atom symbol.
         let reply = eval_all("(get-prop \"reply-term:1\")", &env).unwrap();

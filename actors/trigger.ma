@@ -72,7 +72,7 @@
 ; Rules are validated at setup (valid-rule?), but a rule that reaches state
 ; with a non-atom symbol — a leftover from an older behaviour version, say —
 ; must not brick the actor: every counter update re-saves the whole props
-; table via ma-save-state!, and :triggers replies with the raw list. Prune
+; table via ma-save-state!, and :triggers? replies with the raw list. Prune
 ; invalid rules on every read and write the cleaned list back, so the first
 ; save after a poisoned load succeeds and the actor heals itself.
 (define (trigger-rules)
@@ -713,7 +713,7 @@
 
 ; ── Trigger verbs ───────────────────────────────────────────────────────────
 
-(set-rpc-method! :triggers
+(set-rpc-method! :triggers?
   (lambda (args msg)
     (if (owner-caller? msg)
         (reply-ok-with msg (trigger-rules))

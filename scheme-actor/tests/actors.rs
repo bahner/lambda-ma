@@ -195,10 +195,10 @@ fn room_help_contains_room_name_and_key_commands() {
         text.contains("The Lounge"),
         "help text should include the room name"
     );
-    assert!(text.contains("look"), "help text should list 'look'");
-    assert!(text.contains("say"), "help text should list 'say'");
-    assert!(text.contains("exits?"), "help text should list 'exits?'");
-    assert!(text.contains("dig"), "help text should list 'dig'");
+    assert!(text.contains(":look"), "help text should list ':look'");
+    assert!(text.contains(":say"), "help text should list ':say'");
+    assert!(text.contains(":exits?"), "help text should list ':exits?'");
+    assert!(text.contains(":dig"), "help text should list ':dig'");
 }
 
 // ── Room `:prop` ──────────────────────────────────────────────────────────
@@ -1817,7 +1817,7 @@ fn trigger_rule_removal_and_listing() {
         sample_msg(
             "did:ma:alice",
             "did:ma:runtime#room",
-            Value::list(vec![Value::symbol(":triggers")]),
+            Value::list(vec![Value::symbol(":triggers?")]),
         ),
     );
     eval_all("(on-message list_msg)", &env).unwrap();
@@ -1834,7 +1834,7 @@ fn trigger_rule_removal_and_listing() {
         sample_msg(
             "did:ma:bob",
             "did:ma:runtime#room",
-            Value::list(vec![Value::symbol(":triggers")]),
+            Value::list(vec![Value::symbol(":triggers?")]),
         ),
     );
     eval_all("(on-message evil_msg)", &env).unwrap();

@@ -149,7 +149,7 @@ visit and per-DID rules keep their history across sessions.
 
 | Verb | Effect | Gate |
 | --- | --- | --- |
-| `:triggers` | Reply with the rule list (data). | owner |
+| `:triggers?` | Reply with the rule list (data). | owner |
 | `:trigger <id> <counter> [did <did>] [condition] <method> <text...>` | Add or replace a rule by `id`. | owner |
 | `:trigger <id>` | Remove a rule. | owner |
 
