@@ -56,7 +56,15 @@ entry request and originates from the requested room. It also accepts a `:move`
 carrying a live `traverseId`, and `[:narrate, { traverseId, text }]` from a
 passage in the current room's `exits` map.
 
-Clients leave a room with argument-free `:leave`.
+Clients leave a room with argument-free `:leave`. A client that commits
+presence in a different room SHOULD say goodbye to the room it was in with the
+same argument-free form, rather than relying solely on the house handoff; an
+unreachable or not-yet-deployed house must not leave a stale child behind. The
+room, not the client, remains authoritative for forgetting the child, and
+`:leave` is idempotent, so both paths may run. A client SHOULD also treat a
+room broadcast whose child ctx names a room other than its current room as
+another place's story: do not render or cache it, and send that room the same
+argument-free `:leave`.
 
 ## Actor hierarchy
 
