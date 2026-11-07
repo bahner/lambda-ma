@@ -73,8 +73,8 @@ prop "trigger-state" → { <trigger-id>: { <did>: { last-value, fired-at, next }
 | `:count <did> <name> <delta>` | Add `delta` (positive or negative) to `counters[did][name]`, creating it as 0 first. | caller is `did`, or the room owner; for the room's own DID: any child present in the room, or the owner |
 | `:set <did> <name> <value>` | Set an absolute value (override a false or unfair value). | room owner only |
 | `:reset <did> <name>` | Delete / zero the counter. | caller is `did`, or the room owner; room DID: any child present, or the owner |
-| `:value <did> <name>` | Reply with the current integer. | any child of the room |
-| `:counters [<did>]` | Reply with the whole map `{ <did>: { <name>: <int> } }`; optional `<did>` filters. | any child of the room |
+| `:value? <did> <name>` | Reply with the current integer. | any child of the room |
+| `:counters? [<did>]` | Reply with the whole map `{ <did>: { <name>: <int> } }`; optional `<did>` filters. | any child of the room |
 
 The room owner is verified by asking the parent room `:owner?`; the answer is
 cached in the trigger actor's state.

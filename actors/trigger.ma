@@ -692,18 +692,18 @@
 (define (counter-query-authorised? msg)
   (or (room-present? (msg-from msg)) (owner-caller? msg)))
 
-(set-rpc-method! :value
+(set-rpc-method! :value?
   (lambda (args msg)
     (let ((did (arg-at-or-false args 0))
           (name (normalise-name (arg-at-or-false args 1))))
       (cond ((not (counter-query-authorised? msg))
              (reply-error msg "not in room"))
             ((not (and (string? did) (string? name)))
-             (reply-error msg "usage: :value <did> <name>"))
+             (reply-error msg "usage: :value? <did> <name>"))
             (else
              (reply-ok-with msg (counter-value did name)))))))
 
-(set-rpc-method! :counters
+(set-rpc-method! :counters?
   (lambda (args msg)
     (if (counter-query-authorised? msg)
         (if (pair? args)
