@@ -95,12 +95,20 @@ entity only after its `:start` hook has run, so an announcement sent from
 `:start` can reach a parent that is still loading and be lost as `unknown
 entity fragment`. `node.ma` remembers in memory whether the current parent has
 acknowledged it this load (a `:child` from the parent). Until it has, every
-ordinary inbound message first re-announces through `:parent`. Replies are
-skipped, so an unreachable parent cannot cause an announce/error-reply loop;
-after the ack the check is a no-op. The room cannot repair this itself with a
-roll-call, which only contacts children it already knows. Agents also register
-one delayed `:phone-home` at `:start` to make recovery prompt when the
-scheduler is already up.
+ordinary inbound message re-announces through `:parent`. Replies are skipped,
+so an unreachable parent cannot cause an announce/error-reply loop; after the
+ack the check is a no-op. The room cannot repair this itself with a roll-call,
+which only contacts children it already knows. Agents also register one
+delayed `:phone-home` at `:start` to make recovery prompt when the scheduler
+is already up.
+
+While a parent change is pending the repair targets `pending-parent`, not the
+committed parent. A room removes a walker when it relays the move answer, so
+announcing to that old room would resurrect the walker there. The agent also
+marks itself as entering from its final `:enter` until the destination's
+`:child` commits: a second `:wander` is refused, and a `:roll-call-child` from
+the old room is not answered. A fresh `:start` discards any pending target left
+by a previous process and re-announces the committed parent.
 
 Two general props modulate relocation and visibility on every node:
 
@@ -336,6 +344,12 @@ Before that `:enter` the traveller sets the destination as its
 `pending-parent`. The destination's `:child` ack is a *commit*, and a commit is
 only accepted for the pending parent; without it the traveller would keep
 naming the room it just left while the destination already lists it.
+
+A traversal narrates the departure exactly once. The source room forgets the
+traveller and broadcasts `:leave` when it relays the move answer; the
+traveller's later parent-change notification (`:parent` naming the new room)
+finds no stored child there, so it is an idempotent no-op. Never narrate
+`:leave` for a child that is not stored.
 
 A room that admits a traveller through `:move` keeps the traveller's own ctx
 when it is a self-sent actor ctx (`traveller-child-ctx`), so an agent stays an

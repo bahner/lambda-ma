@@ -776,3 +776,12 @@
              (reply-error msg "only owner may recycle this trigger"))
             (else
              (recycle! msg))))))
+
+; A fresh load cannot resume a handshake from the previous process, so drop
+; any stale pending target and re-announce the committed parent.
+(define (on-signal term)
+  (cond ((equal? (verb-of term) :start)
+         (node-start-handshake!))
+        ((equal? (verb-of term) :shutdown)
+         (ma-save-state!))
+        (else #f)))

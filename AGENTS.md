@@ -343,6 +343,23 @@ left. Movement also keeps the traveller's own ctx: `traveller-child-ctx` stores
 an agent as an agent, and only a bare-DID client gets the synthesised `h00man`
 presence.
 
+While a handshake is in flight the repair must target the pending parent, never
+the committed one: a room removes a walker when it relays the move answer, so
+re-announcing to that room resurrects the walker there before the destination
+commits. `agent.ma` keeps an in-memory `entering?` from the final `:enter`
+until `node-parent-committed!`; while it is true a second `:wander` is refused
+and `:roll-call-child` from the old room is not answered. `:start` drops any
+pending target left over from a previous process, since room grants and passage
+traversals are memory-only too, and re-announces the committed parent instead.
+
+A departure is narrated exactly once. The source room forgets the traveller and
+broadcasts `:leave` when it relays the move answer, so the traveller's later
+parent-change notification (`:parent` naming the new room) must be a no-op when
+the child is already gone: `handle-child-announcement!` narrates a departure
+only when the announcement actually removes a stored child. Narrating `:leave`
+for an absent child duplicates the departure and makes every traversal look
+like a leave/arrive pair.
+
 Ownership/claim state (`owner`, `set-owner!`, `recovery-secret`,
 `set-recovery-secret!`, `owner-caller?`) and the
 `:owner`/`:owner?`/`:set-recovery-secret`/`:claim` handler bodies

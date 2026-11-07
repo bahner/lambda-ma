@@ -106,12 +106,12 @@
         (begin
           (set-prop! "ctx:rev" (+ (container-ctx-rev) 1))
           (ma-save-state!)
-          (announce-node-parent!)))))
+          (node-repair-parent-handshake!)))))
 
   (define (ctx-props-changed! keys)
     (if (and (member-string? "ctx:rev" keys)
              (null? (cdr keys)))
-        (announce-node-parent!)
+        (node-repair-parent-handshake!)
         (send-container-ctx!)))
 
   (define (node-child-admission-error ctx msg)
@@ -357,7 +357,9 @@
 
 (define (on-signal term)
   (cond ((equal? (verb-of term) :start)
-         (send-container-ctx!))
+         (begin
+           (set-node-pending-parent! "")
+           (send-container-ctx!)))
         ((equal? (verb-of term) :shutdown)
          (ma-save-state!))
         (else #f)))

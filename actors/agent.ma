@@ -31,6 +31,25 @@
 (define (travel-pending?)
   (non-empty-string? travel-id))
 
+; Memory-only: we sent the final :enter and are waiting for the destination's
+; :child commit. Until it arrives `node-parent` still names the room we left,
+; so a second walk must not start and the handshake repair must not re-announce
+; there.
+(define entering? #f)
+
+(define (movement-pending?)
+  (or (travel-pending?) entering?))
+
+; The destination's :child is the commit that ends the movement. node.ma calls
+; this hook on every committed parent change (walk, hold, or :set-parent).
+(define (node-parent-committed!)
+  (set! entering? #f))
+
+; node.ma must not answer the committed parent's roll-call while the move is
+; still in flight; the old room has already removed us.
+(define (node-parent-change-blocked?)
+  entering?)
+
 ; The parent room's cached `exits` map (local name -> exit DID-URL). A room
 ; pushes a fresh :child whenever its exits change, so this snapshot is the
 ; source for both :exits? and wander's direction check.
@@ -81,7 +100,7 @@
 
 (define (wander! args msg)
   (let ((direction (join-words args)))
-    (cond ((travel-pending?)
+    (cond ((movement-pending?)
            (reply-error msg "movement already pending"))
           ((not (movement-caller? msg))
            (reply-error msg "only a free agent or owner may move this agent"))
@@ -118,6 +137,7 @@
           (if (and (not (non-empty-string? deny))
                    (non-empty-string? dest))
               (begin
+                (set! entering? #t)
                 (node-unconfirm-parent!)
                 (set-node-pending-parent! dest)
                 (ma-send! (canonical-actor dest)
@@ -125,7 +145,9 @@
                                 (map-set (map-set (node-ctx-for-parent dest)
                                                   "traverseId" tid)
                                          "key" key))))
-              #f)))))
+              (begin
+                (set! entering? #f)
+                #f))))))
 
 ; Direct entry to a room whose DID-URL is already known, as used by the
 ; bootstrap init payload. Exit-routed movement is :wander; this path has no
@@ -273,7 +295,7 @@
 (define (on-signal term)
   (cond ((equal? (verb-of term) :start)
          (begin
-           (announce-node-parent!)
+           (node-start-handshake!)
            (agent-phone-home-schedule!)
            (agent-schedules!)))
         ((equal? (verb-of term) :shutdown)

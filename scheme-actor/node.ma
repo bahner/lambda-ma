@@ -122,7 +122,7 @@
 
 (define (ctx-props-changed! keys)
   (begin
-    (announce-node-parent!)
+    (node-repair-parent-handshake!)
     (broadcast-ctx-to-children!)))
 
 (define (set-node-prop! key value)
@@ -436,15 +436,33 @@
         #f
         (node-repair-parent-handshake!))))
 
-; A committed parent is re-announced; a proposal whose answer never arrived
-; (e.g. a bootstrap room whose :start ran before root was registered) is
-; re-proposed from the still-pending target instead. Both are idempotent.
+; A committed parent is re-announced; a handshake still in flight is
+; re-proposed to its pending target instead. Preferring the pending target is
+; what keeps a move from resurrecting the actor in the room it just left: until
+; the destination's :child commits, `node-parent` still names that old room.
+; A proposal whose answer never arrived (e.g. a bootstrap room whose :start ran
+; before root was registered) is also re-proposed from its pending target. Both
+; paths are idempotent.
 (define (node-repair-parent-handshake!)
-  (cond ((non-empty-string? (node-parent))
-         (announce-node-parent!))
-        ((non-empty-string? (node-pending-parent))
-         (propose-node-parent! (node-pending-parent)))
-        (else #f)))
+  (let ((pending (node-pending-parent)))
+    (cond ((non-empty-string? pending)
+           (propose-node-parent! pending))
+          ((non-empty-string? (node-parent))
+           (announce-node-parent!))
+          (else #f))))
+
+; Overridden by a node kind that has a relocation in flight (agent.ma). While
+; true, the committed parent must not be told we are still there.
+(define (node-parent-change-blocked?) #f)
+
+; A fresh load abandons any handshake that was in flight when the previous
+; process ended: the room's grants and the passage's traversals are memory-only
+; too, so a stale pending target must not outlive the restart. Re-establish the
+; committed relationship instead.
+(define (node-start-handshake!)
+  (begin
+    (set-node-pending-parent! "")
+    (announce-node-parent!)))
 
 ; Unconditional fire-and-forget cascade: every child learns its current room.
 ; A room may initiate this manually as its own authority, without requiring a
@@ -480,7 +498,11 @@
   (cond ((and (not (null? args))
               (null? (cdr args))
               (same-actor? (car args) (node-parent)))
-         (announce-node-parent!))
+         ; A pending move means that committed parent is no longer the one to
+         ; announce to: the repair targets the destination instead.
+         (if (non-empty-string? (node-pending-parent))
+             (node-repair-parent-handshake!)
+             (announce-node-parent!)))
         ((and (not (null? args))
               (not (null? (cdr args)))
               (not (null? (cdr (cdr args))))
@@ -496,11 +518,17 @@
 ; A parent may ask a child to reannounce its authoritative ctx during a
 ; human-controlled container roll call. The response uses the ordinary
 ; :parent/:child handshake, so the parent keeps one authoritative children map.
+;
+; While a parent change is in flight the committed parent has already handed us
+; over (a room removes a walker before its :enter), so answering its roll-call
+; would resurrect us there. Stay silent; the pending move decides where we land.
 (define (handle-node-roll-call-child! args msg)
   (cond ((not (null? args))
          (reply-error msg "usage: :roll-call-child"))
         ((not (node-caller-is-parent? msg))
          (reply-error msg "roll-call-child must be requested by current parent"))
+        ((node-parent-change-blocked?)
+         #f)
         (else
          (begin
            (announce-node-parent!)
@@ -514,7 +542,9 @@
          (reply-error msg "usage: :phone-home"))
         (else
          (begin
-           (announce-node-parent!)
+           ; Same repair as the automatic path: a phone-home that lands while
+           ; a move is still pending must not re-announce to the room we left.
+           (node-repair-parent-handshake!)
            (reply-ok msg)))))
 
 (define (children-map)

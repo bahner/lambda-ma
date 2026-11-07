@@ -576,13 +576,22 @@
     (cond ((not (child-announcement-valid? ctx msg))
            (reply-error msg "child ctx actor must match sender"))
           ((not (same-actor? (child-parent-target ctx) (self)))
-           (begin
-             (forget-child! actor)
-             (ma-save-state!)
-             (if (room-child-visible? ctx)
-                 (broadcast-term (list :leave ctx))
+           ; The child announced another parent: it has moved elsewhere.
+           ; A traveller that left through a passage was already forgotten —
+           ; and its departure already narrated — when this room relayed the
+           ; move answer, and node.ma's commit-node-parent! then notifies the
+           ; old parent again. So narrate only an actual removal; a repeated
+           ; announcement is an idempotent no-op.
+           (let ((departed (claim-ctx actor)))
+             (if (map? departed)
+                 (begin
+                   (forget-child! actor)
+                   (ma-save-state!)
+                   (if (room-child-visible? departed)
+                       (broadcast-term (list :leave departed))
+                       #f)
+                   (broadcast-room-ctx!))
                  #f)
-             (broadcast-room-ctx!)
              (reply-ok msg)))
           ((not (room-admissible-kind? kind))
            (reply-error msg "child ctx must include actor, parent, kind, protocol, name, nick, description"))

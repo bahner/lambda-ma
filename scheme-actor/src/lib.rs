@@ -1948,6 +1948,71 @@ mod tests {
     }
 
     #[test]
+    fn room_narrates_a_departure_once() {
+        let env = room_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#room".to_string());
+        crate::state::set_config(config);
+        eval_all(
+            r#"
+            (remember-child!
+              (make-map "actor" "did:ma:runtime#duckie"
+                        "kind" "thing"
+                        "protocol" "/ma/thing/0.0.1"
+                        "parent" "did:ma:runtime#room"
+                        "name" "duckie"
+                        "nick" "Duckie"
+                        "description" "A duck."))
+            (test-did-presence! "did:ma:alice"
+                (make-map "parent" "did:ma:runtime#room"
+                          "name" "Alice"
+                          "nick" "Alice"
+                          "description" "A visitor."
+                          "rev" 1))
+            "#,
+            &env,
+        )
+        .unwrap();
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:runtime#duckie", "did:ma:runtime#room")),
+        );
+        // The first departure announcement removes the child and narrates the
+        // departure; the mover's later commit notification repeats it and must
+        // stay silent.
+        eval_all(
+            r#"
+            (define (announce-departure!)
+              ((find-method :parent)
+               (list (make-map "actor" "did:ma:runtime#duckie"
+                               "kind" "thing"
+                               "protocol" "/ma/thing/0.0.1"
+                               "parent" "did:ma:runtime#other"
+                               "name" "duckie"
+                               "nick" "Duckie"
+                               "description" "A duck."))
+               msg))
+            (announce-departure!)
+            (announce-departure!)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+        assert!(eval_bool(
+            "(equal? (car (cdr (get-prop \"sent-term:1\"))) :leave)",
+            &env
+        ));
+        assert!(eval_bool(
+            "(equal? (car (get-prop \"sent-term:2\")) :child)",
+            &env
+        ));
+    }
+
+    #[test]
     fn room_announces_visible_actor_arrival() {
         let env = room_env();
         install_send_reply_recorders(&env);
@@ -3350,9 +3415,17 @@ mod tests {
         // The room's result is a plain message, not a caller request.
         assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 1);
 
-        // Completion cleared the in-flight traversal.
+        // Completion left the destination pending; a second walk waits for
+        // the :child commit and is refused without sending anything.
         eval_all("((find-method :wander) '() msg)", &env).unwrap();
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 3);
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:2\")", &env).unwrap(),
+            Value::list(vec![
+                Value::symbol(":error"),
+                Value::str("movement already pending")
+            ])
+        );
     }
 
     #[test]
@@ -3396,11 +3469,59 @@ mod tests {
         )
         .unwrap();
 
-        // The destination is pending until it confirms with :child.
+        // The destination is pending until it confirms with :child, and the
+        // agent is in the entering state: no second walk may start.
         assert_eq!(
             eval_str("(node-pending-parent)", &env),
             "did:ma:runtime#garden"
         );
+        assert!(eval_bool("entering?", &env));
+        eval_all("((find-method :wander) '() msg)", &env).unwrap();
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:2\")", &env).unwrap(),
+            Value::list(vec![
+                Value::symbol(":error"),
+                Value::str("movement already pending")
+            ])
+        );
+
+        // Any inbound traffic during the enter window repairs toward the
+        // pending destination, never toward the room just left. This is the
+        // scheduled-quack window that used to resurrect the agent.
+        env.define(
+            Rc::from("tick"),
+            Value::Msg(sample_term_msg(
+                "did:ma:runtime#scheduler",
+                "did:ma:runtime#duckie",
+                Value::symbol(":tick"),
+            )),
+        );
+        eval_all("(on-message tick)", &env).unwrap();
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:3\")", &env),
+            "did:ma:runtime#garden"
+        );
+        assert_eq!(
+            eval_all("(car (get-prop \"sent-term:3\"))", &env).unwrap(),
+            Value::symbol(":parent")
+        );
+
+        eval_all("((find-method :phone-home) '() msg)", &env).unwrap();
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:4\")", &env),
+            "did:ma:runtime#garden"
+        );
+        assert_eq!(
+            eval_all("(car (get-prop \"sent-term:4\"))", &env).unwrap(),
+            Value::symbol(":parent")
+        );
+
+        // A roll-call from the room we left must not resurrect us there.
+        let sent = eval_int("(get-prop \"sent-count\")", &env);
+        let replies = eval_int("(get-prop \"reply-count\")", &env);
+        eval_all("((find-method :roll-call-child) '() room-msg)", &env).unwrap();
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), sent);
+        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), replies);
 
         eval_all(
             r#"
@@ -3420,6 +3541,7 @@ mod tests {
 
         assert_eq!(eval_str("(node-parent)", &env), "did:ma:runtime#garden");
         assert!(eval_bool("parent-confirmed?", &env));
+        assert!(!eval_bool("entering?", &env));
     }
 
     #[test]
@@ -3826,6 +3948,106 @@ mod tests {
 
         eval_all("(on-message silent_msg)", &env).unwrap();
         assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+    }
+
+    #[test]
+    fn node_start_discards_a_stale_pending_target() {
+        let env = thing_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#lamp".to_string());
+        crate::state::set_config(config);
+
+        eval_all(
+            r#"
+            (set-prop! "parent" "did:ma:runtime#inventory")
+            (set-node-pending-parent! "did:ma:runtime#garden")
+            (on-signal :start)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        // A fresh load cannot resume the previous process's in-flight move, so
+        // the stale target is dropped and the committed parent is re-announced.
+        assert_eq!(eval_str("(node-pending-parent)", &env), "");
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:1\")", &env),
+            "did:ma:runtime#inventory"
+        );
+    }
+
+    #[test]
+    fn agent_repair_targets_the_pending_destination_not_the_room_it_left() {
+        // Regression: while a walk is in flight the agent's committed parent is
+        // still the room it left, and that room has already forgotten it when
+        // it relayed the move answer. An ordinary message arriving before the
+        // destination's :child commit must repair to the pending destination:
+        // announcing to the old room resurrects the agent there with a spurious
+        // :arrive.
+        let env = agent_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
+        crate::state::set_config(config);
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
+        );
+        env.define(
+            Rc::from("room-msg"),
+            Value::Msg(sample_msg(
+                "did:ma:runtime#concourse",
+                "did:ma:runtime#duckie",
+            )),
+        );
+        env.define(
+            Rc::from("narrate-msg"),
+            Value::Msg(sample_msg("did:ma:runtime#garden", "did:ma:runtime#duckie")),
+        );
+        agent_in_room(
+            &env,
+            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
+        );
+
+        eval_all(
+            r#"
+            ((find-method :wander) '() msg)
+            ((find-method :move)
+             (list (make-map "traverseId" "42"
+                             "exit" "did:ma:runtime#garden"
+                             "key" "k-7"))
+             room-msg)
+            (before-dispatch! narrate-msg)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        // :move to the old room, :enter at the destination, then the repair's
+        // :parent also names the destination.
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 3);
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:3\")", &env),
+            "did:ma:runtime#garden"
+        );
+        assert!(eval_bool(
+            "(equal? (car (get-prop \"sent-term:3\")) :parent)",
+            &env
+        ));
+        assert!(eval_bool(
+            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:3\"))) \"parent\") \"did:ma:runtime#garden\")",
+            &env
+        ));
+        // The committed parent is unchanged: this was a repair proposal, not a
+        // local commit.
+        assert_eq!(eval_str("(node-parent)", &env), "did:ma:runtime#concourse");
+        assert_eq!(
+            eval_str("(node-pending-parent)", &env),
+            "did:ma:runtime#garden"
+        );
     }
 
     #[test]

@@ -86,7 +86,7 @@
 
 (define (on-signal term)
   (cond ((equal? (verb-of term) :start)
-      (announce-node-parent!))
+      (node-start-handshake!))
         ((equal? (verb-of term) :shutdown)
          (ma-save-state!))
         (else #f)))
