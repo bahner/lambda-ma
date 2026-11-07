@@ -144,7 +144,17 @@
                   (finish-move! tid ctx)
                   (reply-ok msg)))))
         ((not (and (map? ctx) (non-empty-string? tid) other))
-         (reply-error msg "move requires did, traverseId and a current endpoint room"))
+         ; An accepted walk must always receive a terminal answer. A malformed
+         ; or non-endpoint request still gets a deny when it names a source room
+         ; and a traverseId, so the source does not wait forever.
+         (if (and (non-empty-string? from-room)
+                  (non-empty-string? tid)
+                  (same-actor? (msg-from msg) from-room))
+             (begin
+               (ma-send! (canonical-actor from-room)
+                         (list :move (make-map "traverseId" tid "deny" (nogo-text))))
+               (reply-ok msg))
+             (reply-error msg "move requires did, traverseId and a current endpoint room")))
         ((not (same-actor? (msg-from msg) from-room))
          (reply-error msg "only the entrance room may move through this passage"))
         ((locked?)

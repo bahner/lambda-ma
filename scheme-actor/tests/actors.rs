@@ -4354,6 +4354,11 @@ fn room_delegated_move_answers_with_an_exit_and_a_key() {
     let mut config = make_config("did:ma:runtime", "did:ma:runtime#room");
     config.insert("kind".to_string(), "/ma/room/0.0.1".to_string());
     ma_scheme_actor::state::set_config(config);
+    eval_all(
+        r#"(set-exits! (make-map "north" "did:ma:runtime#north-passage"))"#,
+        &env,
+    )
+    .unwrap();
 
     env.define(
         Rc::from("msg"),
@@ -4386,6 +4391,225 @@ fn room_delegated_move_answers_with_an_exit_and_a_key() {
     );
     assert!(!eval_bool(
         "(map-has-key? (children-map) \"did:ma:alice\")",
+        &env
+    ));
+}
+
+#[test]
+fn room_rejects_a_move_result_from_an_unregistered_exit() {
+    let env = room_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#room");
+    config.insert("kind".to_string(), "/ma/room/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    eval_all(
+        r#"
+        (set-exits! (make-map "north" "did:ma:runtime#north-passage"))
+        (test-did-presence! "did:ma:alice"
+          (make-map "parent" "did:ma:runtime#room"
+                    "name" "Alice" "nick" "Alice"))
+        (set! move-owners (map-set move-owners "t1" "did:ma:alice"))
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#evil",
+            "did:ma:runtime#room",
+            eval_all(
+                r#"(list :move (make-map "entrance" "did:ma:runtime#room" "exit" "did:ma:runtime#room" "traverseId" "t1" "key" "k"))"#,
+                &env,
+            )
+            .unwrap(),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert_eq!(
+        eval_all("(car (get-prop \"reply-term:1\"))", &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert!(eval_bool(
+        "(map-has-key? (children-map) \"did:ma:alice\")",
+        &env
+    ));
+}
+
+#[test]
+fn room_rejects_delegation_from_an_unregistered_exit() {
+    let env = room_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#room");
+    config.insert("kind".to_string(), "/ma/room/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#evil",
+            "did:ma:runtime#room",
+            eval_all(
+                r#"(list :move (make-map "did" "did:ma:alice" "traverseId" "t1" "exit" "did:ma:runtime#room"))"#,
+                &env,
+            )
+            .unwrap(),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert_eq!(
+        eval_all("(car (get-prop \"reply-term:1\"))", &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:1\")", &env),
+        "did:ma:runtime#evil"
+    );
+    assert_eq!(
+        eval_all("(car (get-prop \"sent-term:1\"))", &env).unwrap(),
+        Value::symbol(":move")
+    );
+    assert!(eval_bool(
+        "(string? (ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"deny\"))",
+        &env
+    ));
+    assert!(!eval_bool(
+        "(map? (map-ref move-grants \"did:ma:alice\" #f))",
+        &env
+    ));
+}
+
+#[test]
+fn room_traversal_entry_accepts_committed_presence_without_a_grant() {
+    let env = room_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#room");
+    config.insert("kind".to_string(), "/ma/room/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    eval_all(
+        r#"
+        (set-prop! "public" "false")
+        (test-did-presence! "did:ma:alice"
+          (make-map "parent" "did:ma:runtime#room"
+                    "name" "Alice" "nick" "Alice"))
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:alice",
+            "did:ma:runtime#room",
+            eval_all(
+                r#"(list :enter (make-map "did" "did:ma:alice" "traverseId" "t1"))"#,
+                &env,
+            )
+            .unwrap(),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert_eq!(
+        eval_str(
+            "(ctx-text (car (cdr (get-prop \"reply-term:1\"))) \"actor\")",
+            &env
+        ),
+        "did:ma:alice"
+    );
+    assert!(eval_bool(
+        "(map-has-key? (children-map) \"did:ma:alice\")",
+        &env
+    ));
+}
+
+#[test]
+fn room_rejects_a_malformed_move_result_without_removing_the_traveller() {
+    let env = room_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#room");
+    config.insert("kind".to_string(), "/ma/room/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    eval_all(
+        r#"
+        (set-exits! (make-map "north" "did:ma:runtime#north-passage"))
+        (test-did-presence! "did:ma:alice"
+          (make-map "parent" "did:ma:runtime#room"
+                    "name" "Alice" "nick" "Alice"))
+        (set! move-owners (map-set move-owners "t1" "did:ma:alice"))
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#north-passage",
+            "did:ma:runtime#room",
+            eval_all(
+                r#"(list :move (make-map "entrance" "did:ma:runtime#room" "exit" "not-a-did" "traverseId" "t1" "key" "k"))"#,
+                &env,
+            )
+            .unwrap(),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert!(eval_bool(
+        "(map-has-key? (children-map) \"did:ma:alice\")",
+        &env
+    ));
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:1\")", &env),
+        "did:ma:alice"
+    );
+    assert_eq!(
+        eval_all("(car (get-prop \"sent-term:1\"))", &env).unwrap(),
+        Value::symbol(":move")
+    );
+    assert!(eval_bool(
+        "(string? (ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"deny\"))",
+        &env
+    ));
+}
+
+#[test]
+fn passage_denies_when_it_cannot_route_a_named_source() {
+    let env = exit_env();
+    eval_all(
+        r#"
+        (set-prop! "entrance" "did:ma:runtime#a")
+        (set-prop! "exit" "did:ma:runtime#b")
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#c",
+            "did:ma:runtime#passage",
+            eval_all(
+                r#"(list :move (make-map "did" "did:ma:alice" "entrance" "did:ma:runtime#c" "traverseId" "t1"))"#,
+                &env,
+            )
+            .unwrap(),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:1\")", &env),
+        "did:ma:runtime#c"
+    );
+    assert_eq!(
+        eval_all("(car (get-prop \"sent-term:1\"))", &env).unwrap(),
+        Value::symbol(":move")
+    );
+    assert!(eval_bool(
+        "(string? (ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"deny\"))",
         &env
     ));
 }

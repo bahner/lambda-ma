@@ -59,8 +59,12 @@ exists.
   a `traverseId` minted by the traveller, and every hop ignores a result whose
   `traverseId` does not match its live movement. A delegated `:enter`
   (`msg.from` is the passage) authorises but MUST NOT commit presence; only
-  `msg.from` equal to `ctx.did` may commit. `:entrance` redirects are followed
-  only within the destination's own runtime and only within the hop limit.
+  `msg.from` equal to `ctx.did` may commit. A source room accepts a terminal
+  move result, and a destination accepts a delegated `:move`/`:enter`, only from
+  a passage registered in its own `exits` map. A traversal `:enter` from a DID
+  that already holds committed presence is an idempotent repeat entry and MUST
+  succeed without a key or grant. `:entrance` redirects are followed only within
+  the destination's own runtime and only within the hop limit.
 
   An agent actor is its own traveller: `:wander [direction]` mints the
   `traverseId`, sends the walk ctx to its room (no direction lets the room pick

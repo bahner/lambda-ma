@@ -395,8 +395,10 @@
           (remember-child! ctx)
           (ma-save-state!)
     (if was-present #f (broadcast-term-except did (list :arrive ctx)))
-    (broadcast-room-ctx!)
-    (ma-reply! msg (list :ok ctx))))
+    ; Reply before the :child sweep: a client that is still settling its room
+    ; must not see the destination's :child as a foreign room and leave it.
+    (ma-reply! msg (list :ok ctx))
+    (broadcast-room-ctx!)))
 
 ; A DID already holding a place here needs no entry key again. Its presence is
 ; the claim: a repeat entry (`.ma` republish, reconnect) refreshes the same
@@ -421,28 +423,41 @@
 
 ; A delegate (an exit) asks this room to authorise one traveller. The room never
 ; commits presence here: it answers with the key the traveller must present.
+(define (deny-delegation! msg ctx reason)
+  ; A delegated move is part of a walk already in flight. Send the terminal
+  ; deny to the caller as well as the technical error, so the passage can
+  ; relay a refusal instead of leaving the source room waiting.
+  (let ((tid (ctx-text ctx "traverseId")))
+    (if (non-empty-string? tid)
+        (ma-send! (canonical-actor (msg-from msg))
+                  (list :move (make-map "traverseId" tid "deny" reason)))
+        #f))
+  (reply-error msg reason))
+
 (define (handle-delegated-enter! msg ctx)
-  (let* ((did (ctx-text ctx "did"))
-         (tid (ctx-text ctx "traverseId"))
-         (exit (canonical-actor (msg-from msg)))
-         (issued (number->string (ma-random 1000000000000))))
-    (if (and (non-empty-string? did) (non-empty-string? tid))
-        (begin
-          (set! move-grants
-            (map-set move-grants did
-              (make-map "traverseId" tid
-                        "key" issued
-                        "arrive" (let ((t (ctx-text ctx "arrive")))
-                                   (if (non-empty-string? t) t "You arrive."))
-                        "oarrive" (let ((t (ctx-text ctx "oarrive")))
-                                    (if (non-empty-string? t) t "arrives.")))))
-          (ma-send! exit (list :move
-                               (make-map "traverseId" tid "exit" (canonical-actor (self)) "key" issued)))
-          (reply-ok msg))
-        (ma-send! exit (list :move
-                             (make-map "traverseId" (if (non-empty-string? tid) tid "")
-                                       "exit" (canonical-actor (self))
-                                       "deny" "enter requires did and traverseId"))))))
+  (if (not (registered-exit? (msg-from msg)))
+      (deny-delegation! msg ctx "only a registered exit may delegate entry")
+      (let* ((did (ctx-text ctx "did"))
+             (tid (ctx-text ctx "traverseId"))
+             (exit (canonical-actor (msg-from msg)))
+             (issued (number->string (ma-random 1000000000000))))
+        (if (and (non-empty-string? did) (non-empty-string? tid))
+            (begin
+              (set! move-grants
+                (map-set move-grants did
+                  (make-map "traverseId" tid
+                            "key" issued
+                            "arrive" (let ((t (ctx-text ctx "arrive")))
+                                       (if (non-empty-string? t) t "You arrive."))
+                            "oarrive" (let ((t (ctx-text ctx "oarrive")))
+                                        (if (non-empty-string? t) t "arrives.")))))
+              (ma-send! exit (list :move
+                                   (make-map "traverseId" tid "exit" (canonical-actor (self)) "key" issued)))
+              (reply-ok msg))
+            (ma-send! exit (list :move
+                                 (make-map "traverseId" (if (non-empty-string? tid) tid "")
+                                           "exit" (canonical-actor (self))
+                                           "deny" "enter requires did and traverseId")))))))
 
 ; Commit the arrival the room already authorised. The narration is the room's
 ; own choice: the exit's proposal, or the room default.
@@ -458,9 +473,9 @@
     (ma-save-state!)
     (if was-present #f
         (broadcast-term-except did (list :arrive (map-set child "narrate" oarrive))))
+    (ma-reply! msg (list :ok child))
     (broadcast-room-ctx!)
-    (ma-send! (canonical-actor did) (list :event :narrate arrive))
-    (ma-reply! msg (list :ok child))))
+    (ma-send! (canonical-actor did) (list :event :narrate arrive))))
 
 ; The traveller presents the key this room issued for its own traversal.
 (define (handle-move-enter! msg ctx)
@@ -468,7 +483,16 @@
          (tid (ctx-text ctx "traverseId"))
          (key (ctx-text ctx "key"))
          (grant (map-ref move-grants did #f)))
-    (cond ((and (map? grant) (equal? (ctx-text grant "traverseId") tid))
+    (cond ((present-entry? did)
+           ; A repeat entry after a lost reply is a presence refresh, not a
+           ; new admission. The first-entry grant may already be consumed.
+           (let ((child (claim-ctx did)))
+             (if (map? child)
+                 (begin
+                   (ma-reply! msg (list :ok child))
+                   (send-fresh-child-ctx! did))
+                 (reply-error msg "committed presence is missing its child ctx"))))
+          ((and (map? grant) (equal? (ctx-text grant "traverseId") tid))
            (set! move-grants (map-delete move-grants did))
            (commit-move-entry! msg grant ctx))
           ((and (global-key) (equal? key (global-key)))
@@ -505,8 +529,8 @@
         (begin
           ; Unchanged re-entry skips remember-child!, so note the report here.
           (roll-call-note-child! ctx)
-          (send-fresh-child-ctx! actor)
-          (reply-ok msg))
+          (reply-ok msg)
+          (send-fresh-child-ctx! actor))
         (begin
           (set-claim! actor ctx)
           (set-label! actor nick)
@@ -516,9 +540,9 @@
                   (broadcast-term-except actor (list :arrive ctx))
                   #f))
           (ma-save-state!)
+          (ma-reply! msg (list :ok "entered"))
           (broadcast-room-ctx!)
-          (ma-send! actor (list :here (self)))
-          (ma-reply! msg (list :ok "entered"))))))
+          (ma-send! actor (list :here (self)))))))
 
 (define (handle-thing-enter! msg did ctx name)
   (let* ((actor (canonical-actor did))
@@ -538,8 +562,8 @@
            (begin
              ; Unchanged re-entry skips remember-child!, so note the report here.
              (roll-call-note-child! ctx)
-             (send-fresh-child-ctx! actor)
-             (reply-ok msg)))
+             (reply-ok msg)
+             (send-fresh-child-ctx! actor)))
           (else
            (set-claim! actor ctx)
            (set-label! actor label)
@@ -549,9 +573,9 @@
                (if (room-child-visible? ctx)
                    (broadcast-term-except actor (list :arrive ctx))
                    #f))
+           (ma-reply! msg (list :ok "entered"))
            (broadcast-room-ctx!)
-           (ma-send! actor (list :here (self)))
-           (ma-reply! msg (list :ok "entered"))))))
+           (ma-send! actor (list :here (self)))))))
 
 (define (child-parent-target ctx)
   (ctx-text ctx "parent"))
@@ -856,30 +880,39 @@
          (deny (ctx-text ctx "deny"))
          (dest (ctx-text ctx "exit"))
          (key (ctx-text ctx "key"))
-         (nogo (ctx-text ctx "nogo")))
+         (nogo (ctx-text ctx "nogo"))
+         (dest-valid? (and (non-empty-string? dest)
+                           (is-did-url? dest)
+                           (equal? (actor-runtime dest) (runtime)))))
     (set! move-owners (map-delete move-owners tid))
-    (if (non-empty-string? deny)
-        (begin
-          (if (map? child)
-              (broadcast-term (list :nogo (map-set child "narrate"
-                                                   (if (non-empty-string? nogo) nogo deny))))
-              #f)
-          (ma-send! (canonical-actor did)
-                    (list :move (make-map "traverseId" tid "deny" deny)))
-          (reply-ok msg))
-        (begin
-          (if (map? child)
-              (begin
-                (forget-child! did)
-                (ma-save-state!)
-                (if (room-child-visible? child)
-                    (broadcast-term (list :leave child))
-                    #f)
-                (broadcast-room-ctx!))
-              #f)
-          (ma-send! (canonical-actor did)
-                    (list :move (make-map "traverseId" tid "exit" dest "key" key)))
-          (reply-ok msg)))))
+    (cond
+      ((non-empty-string? deny)
+       (if (map? child)
+           (broadcast-term (list :nogo (map-set child "narrate"
+                                                (if (non-empty-string? nogo) nogo deny))))
+           #f)
+       (ma-send! (canonical-actor did)
+                 (list :move (make-map "traverseId" tid "deny" deny)))
+       (reply-ok msg))
+      ((not dest-valid?)
+       ; Never hand a traveller to a malformed or off-runtime destination: the
+       ; source room is the last gate before presence moves.
+       (ma-send! (canonical-actor did)
+                 (list :move (make-map "traverseId" tid "deny" "invalid move answer")))
+       (reply-ok msg))
+      (else
+       (if (map? child)
+           (begin
+             (forget-child! did)
+             (ma-save-state!)
+             (if (room-child-visible? child)
+                 (broadcast-term (list :leave child))
+                 #f)
+             (broadcast-room-ctx!))
+           #f)
+       (ma-send! (canonical-actor did)
+                 (list :move (make-map "traverseId" tid "exit" dest "key" key)))
+       (reply-ok msg)))))
 
 (define (exits-text)
   (let ((directions (exit-directions)))
@@ -1784,7 +1817,9 @@
                   (not (same-actor? (msg-from msg) (self))))
              (handle-delegated-enter! msg ctx))
             ((and owner (same-actor? (ctx-text ctx "entrance") (self)))
-             (handle-move-result! ctx tid owner msg))
+             (if (registered-exit? (msg-from msg))
+                 (handle-move-result! ctx tid owner msg)
+                 (reply-error msg "only a registered exit may report a move result")))
             (else
              (handle-walk-request! ctx msg))))))
 
