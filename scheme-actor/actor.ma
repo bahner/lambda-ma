@@ -63,6 +63,18 @@
   (let ((base (actor-runtime actor)))
     (and base (string-append base "#root"))))
 
+; The runtime that hosts this plugin, as opposed to the runtime of the room we
+; happen to be present in. A cross-runtime passage can leave `here` naming a
+; room on another runtime, but runtime services such as #scheduler live on the
+; host runtime and only dispatch back to entities it hosts. Use this for
+; #scheduler traffic and scheduler identity checks; keep (runtime) for spatial
+; references.
+(define (host-runtime)
+  (or (actor-runtime (self)) (ma-get-config-key "runtime")))
+
+(define (scheduler-url)
+  (string-append (host-runtime) "#scheduler"))
+
 (define RUNTIME_CTX_KEY "ctx")
 
 (define (runtime-ctx-valid? ctx)

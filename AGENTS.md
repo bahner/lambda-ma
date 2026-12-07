@@ -81,6 +81,10 @@ exists.
   a result whose `traverseId` is not live; `:exits?` reads the exits from the
   cached room ctx. A scheduled `:wander` is authorised because the scheduler
   only ever dispatches back to the fragment that registered the schedule.
+  Scheduler registrations and the matching identity checks address the *host*
+  runtime's `#scheduler`, not the spatial runtime derived from `here`, so an
+  agent standing in another runtime's room still schedules on the runtime that
+  hosts it.
 
   Registration and admission are separate. A room's `exits` map decides what it
   shows; its keys decide who enters. One passage is one object, so it has

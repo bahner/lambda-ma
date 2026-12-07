@@ -719,7 +719,7 @@
                 (send (cdr children))))))))
 
 (define (roll-call-schedule-end! seconds)
-  (ma-send! (entity-url "scheduler")
+  (ma-send! (scheduler-url)
             (list "roll-call-end" :in (string-append (number->string seconds) "s") (list :roll-call "end"))))
 
 (define (roll-call-end! msg)
@@ -1129,7 +1129,7 @@
 ; <runtime>#scheduler rather than as this node, so it needs its own clause.
 (define (roll-call-end-caller-authorised? msg)
   (or (same-actor? (msg-from msg) (self))
-      (same-actor? (msg-from msg) (entity-url "scheduler"))))
+      (same-actor? (msg-from msg) (scheduler-url))))
 
 (define (handle-node-roll-call! args msg)
   (cond ((not (or (roll-call-authorised? msg)

@@ -81,7 +81,7 @@
         #f
         (begin
           (mark-scheduled! key)
-          (ma-send! (entity-url "scheduler") (list "fortune" :random 60 :fortune))))))
+          (ma-send! (scheduler-url) (list "fortune" :random 60 :fortune))))))
 
 ; The runtime does not persist schedules, so register on every :start. The
 ; same hook is also invoked at the end of this source (see duck.ma).

@@ -1235,6 +1235,30 @@ mod tests {
     }
 
     #[test]
+    fn duck_registers_on_its_host_scheduler_when_here_is_another_runtime() {
+        let env = agent_env();
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:host".to_string());
+        config.insert("self".to_string(), "did:ma:host#duckie".to_string());
+        config.insert("started_at".to_string(), "0".to_string());
+        crate::state::set_config(config);
+
+        // The duck is present in another runtime's concourse (a cross-runtime
+        // walk), but it is still hosted by did:ma:host. Scheduler traffic must
+        // follow the host runtime, not the spatial here-derived runtime.
+        eval_all("(set-prop! \"here\" \"did:ma:guest#concourse\")", &env).unwrap();
+        assert_eq!(eval_str("(runtime)", &env), "did:ma:guest");
+
+        install_send_reply_recorders(&env);
+        eval_all(include_str!("../../actors/duck.ma"), &env).unwrap();
+
+        assert_eq!(
+            eval_all("(get-prop \"sent-target:1\")", &env).unwrap(),
+            Value::str("did:ma:host#scheduler")
+        );
+    }
+
+    #[test]
     fn duck_registers_schedules_when_its_source_loads() {
         let env = agent_env();
         install_send_reply_recorders(&env);

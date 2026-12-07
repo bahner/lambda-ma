@@ -48,13 +48,13 @@
 
 (define (runtime-ctx)
   (let ((root-url (local-self))
-        (scheduler-url (root-service-ref "scheduler")))
+        (scheduler-ref (root-service-ref "scheduler")))
     (if (and (is-did-url? root-url)
-             (is-did-url? scheduler-url))
+             (is-did-url? scheduler-ref))
         (make-map
           "runtime" (runtime)
           "root" root-url
-          "scheduler" scheduler-url
+          "scheduler" scheduler-ref
           "rev" 1)
         #f)))
 

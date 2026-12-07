@@ -17,7 +17,7 @@
         #f
         (begin
           (mark-scheduled! key)
-          (ma-send! (entity-url "scheduler") (list "quack" :random 600 :quack))))))
+          (ma-send! (scheduler-url) (list "quack" :random 600 :quack))))))
 
 (define (duck-schedule-duck!)
   (let ((key "schedule:duck:started-at"))
@@ -25,7 +25,7 @@
         #f
         (begin
           (mark-scheduled! key)
-          (ma-send! (entity-url "scheduler") (list "duck" :random 600 :duck))))))
+          (ma-send! (scheduler-url) (list "duck" :random 600 :duck))))))
 
 (define (duck-schedule-wander!)
   (let ((key "schedule:wander:started-at"))
@@ -33,7 +33,7 @@
         #f
         (begin
           (mark-scheduled! key)
-          (ma-send! (entity-url "scheduler") (list "wander" :random 600 :wander))))))
+          (ma-send! (scheduler-url) (list "wander" :random 600 :wander))))))
 
 ; The runtime does not persist schedules, so register on every :start. The
 ; same hook is also invoked at the end of this source: a behaviour reload

@@ -82,7 +82,7 @@
 (define (movement-caller? msg)
   (or (not (owner))
       (owner-caller? msg)
-      (same-actor? (msg-from msg) (entity-url "scheduler"))))
+      (same-actor? (msg-from msg) (scheduler-url))))
 
 ; One walk is one move ctx to the room. With no direction the room chooses a
 ; random exit; the answer arrives later as a :move carrying either `deny` or
@@ -290,7 +290,7 @@
         #f
         (begin
           (mark-scheduled! key)
-          (ma-send! (entity-url "scheduler") (list "phone-home" :in "15s" :phone-home))))))
+          (ma-send! (scheduler-url) (list "phone-home" :in "15s" :phone-home))))))
 
 (define (on-signal term)
   (cond ((equal? (verb-of term) :start)

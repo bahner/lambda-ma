@@ -25,6 +25,12 @@ The generated bootstrap contains `#root`, `#scheduler`, and the initial
 
 The root itself is a hardcoded local DID-URL and is not an entry in this map.
 
+The `scheduler` service reference names the runtime that *hosts* the actor. A
+cross-runtime passage can leave a node's spatial runtime (`here`) naming a
+room on another runtime, but scheduler registrations and the matching identity
+checks still address the host runtime's `#scheduler`, because only that
+scheduler can dispatch back to the entity.
+
 ## Entry and room API
 
 There is no identity entity. The bare controlling DID is `msg.from`.

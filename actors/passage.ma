@@ -82,7 +82,7 @@
 (define MOVE_TIMEOUT "15s")
 
 (define (schedule-move-timeout! tid)
-  (ma-send! (entity-url "scheduler")
+  (ma-send! (scheduler-url)
             (list (string-append "move-timeout:" tid)
                   :in MOVE_TIMEOUT
                   (list :move-timeout tid))))
@@ -195,7 +195,7 @@
 (define (handle-move-timeout! args msg)
   (let ((tid (if (null? args) #f (car args))))
     (if (and (non-empty-string? tid)
-             (same-actor? (msg-from msg) (entity-url "scheduler")))
+             (same-actor? (msg-from msg) (scheduler-url)))
         (let ((entry (map-ref pending-traversals tid #f)))
           (if (map? entry)
               (refuse-move! tid (map-ref entry "ctx" (make-map))

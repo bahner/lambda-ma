@@ -1093,7 +1093,7 @@
 (define (narrate-authorised? msg)
   (let ((trigger (get-prop "trigger")))
     (or (owner-message? msg)
-        (same-actor? (msg-from msg) (entity-url "scheduler"))
+        (same-actor? (msg-from msg) (scheduler-url))
         (and (non-empty-string? trigger)
              (same-actor? (msg-from msg) trigger)
              (map? (child-ctx trigger))))))
