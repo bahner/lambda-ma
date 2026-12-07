@@ -177,6 +177,20 @@
     (set-node-prop-from-ctx! ctx "nick")
     (set-node-prop-from-ctx! ctx "description")))
 
+; The committed parent, when it is a room, is this node's spatial location.
+; Rooms push :here on admission, but an unchanged re-announcement (startup
+; roll-call, handshake repair) does not, so a stale here left by an abandoned
+; or superseded cross-runtime move would otherwise persist and make (runtime)
+; name the wrong runtime. Keep here in step with the committed room parent.
+(define (sync-node-here-to-parent!)
+  (if (and (equal? (parent-kind) "room")
+           (non-empty-string? (node-parent))
+           (not (equal? (node-here) (node-parent))))
+      (begin
+        (set-prop! "here" (node-parent))
+        (ma-save-state!))
+      #f))
+
 (define (node-delegated-did-arg? args msg)
   (and (not (null? args))
        (is-did? (car args))
@@ -1070,6 +1084,7 @@
       (set-node-pending-parent! "")
       (apply-node-parent-ctx! ctx)
       (set-node-parent! new-parent)
+      (sync-node-here-to-parent!)
       (node-parent-committed!)
       ; New parent already knows from the :child exchange — only notify old parent.
       (if (and (non-empty-string? old-parent)
@@ -1095,6 +1110,7 @@
              (begin
                (apply-node-parent-ctx! (map-delete (car args) "parent-ctx"))
                (set-parent-ctx! (car args))
+               (sync-node-here-to-parent!)
                (if (same-actor? (msg-from msg) (node-parent))
                    (node-confirm-parent!)
                    #f)

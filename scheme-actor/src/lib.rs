@@ -649,6 +649,80 @@ mod tests {
     }
 
     #[test]
+    fn child_refresh_from_a_room_repairs_a_stale_here() {
+        let env = agent_env();
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
+        config.insert("kind".to_string(), "/ma/scheme/agent/0.0.1".to_string());
+        crate::state::set_config(config);
+        install_send_reply_recorders(&env);
+        let refresh_ctx = eval_all(
+            r#"
+            (let ((child (map-set
+                           (map-set
+                             (map-set
+                               (map-set (make-map) "actor" "did:ma:runtime#duckie")
+                               "kind" "agent")
+                             "protocol" "/ma/scheme/agent/0.0.1")
+                           "parent" "did:ma:runtime#room")))
+              (map-set child "parent-ctx"
+                       (make-map "actor" "did:ma:runtime#room"
+                                 "kind" "room"
+                                 "protocol" "/ma/room/0.0.1")))
+            "#,
+            &env,
+        )
+        .unwrap();
+        eval_all(
+            r#"
+            (set-prop! "parent" "did:ma:runtime#room")
+            (set-prop! "parent-ctx" (make-map "actor" "did:ma:runtime#room" "kind" "room" "protocol" "/ma/room/0.0.1"))
+            (set-prop! "here" "did:ma:guest#concourse")
+            "#,
+            &env,
+        )
+        .unwrap();
+        env.define(
+            Rc::from("refresh_msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:runtime#room",
+                "did:ma:runtime#duckie",
+                Value::list(vec![Value::symbol(":child"), refresh_ctx]),
+            )),
+        );
+
+        eval_all("(on-message refresh_msg)", &env).unwrap();
+
+        assert_eq!(eval_str("(node-here)", &env), "did:ma:runtime#room");
+    }
+
+    #[test]
+    fn denied_travel_restores_here_to_the_committed_room() {
+        let env = agent_env();
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
+        config.insert("kind".to_string(), "/ma/scheme/agent/0.0.1".to_string());
+        crate::state::set_config(config);
+
+        eval_all(
+            r#"
+            (set-prop! "parent" "did:ma:runtime#room")
+            (set-prop! "parent-ctx" (make-map "actor" "did:ma:runtime#room" "kind" "room" "protocol" "/ma/room/0.0.1"))
+            (set-prop! "here" "did:ma:guest#concourse")
+            (set! travel-id "t1")
+            (complete-travel! (make-map "traverseId" "t1" "deny" "The exit did not answer."))
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        assert_eq!(eval_str("(node-here)", &env), "did:ma:runtime#room");
+        assert!(!eval_bool("(travel-pending?)", &env));
+    }
+
+    #[test]
     fn node_room_parent_is_locked_to_root_and_root_accepts_rooms() {
         let room = node_env();
         let mut room_config = std::collections::HashMap::new();

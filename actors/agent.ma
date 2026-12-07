@@ -147,6 +147,7 @@
                                          "key" key))))
               (begin
                 (set! entering? #f)
+                (sync-node-here-to-parent!)
                 #f))))))
 
 ; Direct entry to a room whose DID-URL is already known, as used by the
