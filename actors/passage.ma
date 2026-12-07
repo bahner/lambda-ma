@@ -75,6 +75,18 @@
 ; request that is still in flight.
 (define pending-traversals (make-map))
 
+; An accepted walk MUST always get a terminal answer, even when the far room is
+; unreachable or never answers. Without this bound the source room (and the
+; traveller waiting on it) would wait forever. One-shot, so a completed walk's
+; timeout simply finds no pending traversal and does nothing.
+(define MOVE_TIMEOUT "15s")
+
+(define (schedule-move-timeout! tid)
+  (ma-send! (entity-url "scheduler")
+            (list (string-append "move-timeout:" tid)
+                  :in MOVE_TIMEOUT
+                  (list :move-timeout tid))))
+
 (define (onogo-text)
   (let ((t (get-prop "onogo_msg")))
     (if (non-empty-string? t) t "tries to leave but cannot.")))
@@ -171,9 +183,27 @@
                                 "ctx" ctx
                                 "target" (canonical-actor other)
                                 "hops" 0)))
+           ; Schedule only for a fresh traversal. A same-id retry from the
+           ; source room must not postpone the original deadline.
+           (if (map? entry) #f (schedule-move-timeout! tid))
            (ma-send! (canonical-actor other)
                      (list :move (map-set ctx "exit" (canonical-actor other))))
            (reply-ok msg)))))))
+
+; The scheduler fires this for a walk whose far room never answered. Only our
+; own scheduler may settle a traversal; a forged timeout is ignored.
+(define (handle-move-timeout! args msg)
+  (let ((tid (if (null? args) #f (car args))))
+    (if (and (non-empty-string? tid)
+             (same-actor? (msg-from msg) (entity-url "scheduler")))
+        (let ((entry (map-ref pending-traversals tid #f)))
+          (if (map? entry)
+              (refuse-move! tid (map-ref entry "ctx" (make-map))
+                            "The exit did not answer.")
+              #f))
+        #f)))
+
+(set-internal-rpc-method! :move-timeout handle-move-timeout!)
 
 ; Read-only introspection. `:to? <from-room>` gives the far endpoint.
 (set-rpc-method! :to?

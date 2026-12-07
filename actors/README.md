@@ -72,7 +72,11 @@ the destination, follows a `:move` answer whose `exit` names a different room as
 a bounded on-runtime redirect, and answers the source room with `{ traverseId,
 exit, key, entrance }`. The source room then hands the traveller `{ exit, key }`,
 and the traveller enters the destination with `:enter <move-ctx>`. The passage
-never moves anyone; it orchestrates.
+never moves anyone; it orchestrates. A passage's endpoint rooms may be hosted
+on different runtimes; only a redirect proposed by the destination is
+runtime-bound. An accepted walk is bounded: if the far room never answers, a
+one-shot scheduler timeout sends the source room a terminal `deny`, so a lost
+or unreachable destination cannot leave the traveller waiting forever.
 
 An actor can be its own traveller. An agent's `:wander [direction]` mints the
 `traverseId`, sends the walk ctx to its current room (omitting `direction` lets

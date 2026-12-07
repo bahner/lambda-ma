@@ -344,6 +344,15 @@ and read only by the
 destination. `entrance` names the room the traveller leaves; `exit` names the
 room it enters.
 
+A passage's two endpoint rooms may be hosted on different runtimes. The source
+room accepts a terminal answer naming a full room DID-URL on any runtime; only
+a redirect proposed by the destination must stay within that destination's own
+runtime, so a traversal key is never presented across a redirect boundary.
+
+A passage bounds every accepted walk: if the destination never answers, a
+one-shot scheduler timeout sends the source room a terminal `deny` instead. A
+traveller therefore cannot wait forever for a lost or unreachable far room.
+
 An agent actor is its own traveller: `:wander [direction]` mints the
 `traverseId`, sends the walk ctx to its current room (no direction lets the
 room choose an available exit), and completes the returned `:move` answer with

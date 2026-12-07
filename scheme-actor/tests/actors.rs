@@ -3914,20 +3914,237 @@ fn passage_move_sends_the_ctx_to_the_far_end() {
     eval_all("(on-message msg)", &env).unwrap();
 
     assert_eq!(
-        eval_str("(get-prop \"sent-target:1\")", &env),
+        eval_str("(get-prop \"sent-target:2\")", &env),
         "did:ma:runtime#kitchen"
     );
     assert_eq!(
-        eval_all("(car (get-prop \"sent-term:1\"))", &env).unwrap(),
+        eval_all("(car (get-prop \"sent-term:2\"))", &env).unwrap(),
         Value::symbol(":move")
     );
     assert_eq!(
         eval_str(
-            "(ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"exit\")",
+            "(ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"exit\")",
             &env
         ),
         "did:ma:runtime#kitchen"
     );
+}
+
+#[test]
+fn passage_schedules_a_terminal_timeout_for_an_accepted_walk() {
+    let env = exit_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#north-passage");
+    config.insert("kind".to_string(), "/ma/passage/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    passage_props(&env);
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#room",
+            "did:ma:runtime#north-passage",
+            Value::list(vec![
+                Value::symbol(":move"),
+                eval_all(&request("t1"), &env).unwrap(),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    // An accepted walk must be bounded: the passage asks the scheduler for one
+    // delayed `:move-timeout` so a silent far room cannot hang the traveller.
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:1\")", &env),
+        "did:ma:runtime#scheduler"
+    );
+    assert_eq!(
+        eval_all("(car (cdr (cdr (get-prop \"sent-term:1\"))))", &env).unwrap(),
+        Value::str("15s")
+    );
+    assert_eq!(
+        eval_all(
+            "(car (car (cdr (cdr (cdr (get-prop \"sent-term:1\"))))))",
+            &env
+        )
+        .unwrap(),
+        Value::symbol(":move-timeout")
+    );
+    assert_eq!(
+        eval_str(
+            "(car (cdr (car (cdr (cdr (cdr (get-prop \"sent-term:1\")))))))",
+            &env
+        ),
+        "t1"
+    );
+}
+
+#[test]
+fn passage_retry_does_not_postpone_the_timeout() {
+    let env = exit_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#north-passage");
+    config.insert("kind".to_string(), "/ma/passage/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    passage_props(&env);
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#room",
+            "did:ma:runtime#north-passage",
+            Value::list(vec![
+                Value::symbol(":move"),
+                eval_all(&request("t1"), &env).unwrap(),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+    eval_all("(on-message msg)", &env).unwrap();
+
+    // The retry is forwarded to the far end again, but it must not replace the
+    // pending traversal's one-shot timeout with a fresh deadline.
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 3);
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:3\")", &env),
+        "did:ma:runtime#kitchen"
+    );
+}
+
+#[test]
+fn passage_timeout_sends_a_terminal_deny_to_the_source() {
+    let env = exit_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#north-passage");
+    config.insert("kind".to_string(), "/ma/passage/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    passage_props(&env);
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#room",
+            "did:ma:runtime#north-passage",
+            Value::list(vec![
+                Value::symbol(":move"),
+                eval_all(&request("t1"), &env).unwrap(),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#scheduler",
+            "did:ma:runtime#north-passage",
+            Value::list(vec![Value::symbol(":move-timeout"), Value::str("t1")]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:3\")", &env),
+        "did:ma:runtime#room"
+    );
+    assert_eq!(
+        eval_str(
+            "(ctx-text (car (cdr (get-prop \"sent-term:3\"))) \"deny\")",
+            &env
+        ),
+        "The exit did not answer."
+    );
+    assert!(!eval_bool(
+        "(map? (map-ref pending-traversals \"t1\" #f))",
+        &env
+    ));
+}
+
+#[test]
+fn passage_ignores_a_forged_timeout() {
+    let env = exit_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#north-passage");
+    config.insert("kind".to_string(), "/ma/passage/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    passage_props(&env);
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#room",
+            "did:ma:runtime#north-passage",
+            Value::list(vec![
+                Value::symbol(":move"),
+                eval_all(&request("t1"), &env).unwrap(),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#evil",
+            "did:ma:runtime#north-passage",
+            Value::list(vec![Value::symbol(":move-timeout"), Value::str("t1")]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert!(eval_bool(
+        "(map? (map-ref pending-traversals \"t1\" #f))",
+        &env
+    ));
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+}
+
+#[test]
+fn passage_timeout_after_the_answer_is_a_no_op() {
+    let env = exit_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#north-passage");
+    config.insert("kind".to_string(), "/ma/passage/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    passage_props(&env);
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#room",
+            "did:ma:runtime#north-passage",
+            Value::list(vec![
+                Value::symbol(":move"),
+                eval_all(&request("t1"), &env).unwrap(),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#kitchen",
+            "did:ma:runtime#north-passage",
+            Value::list(vec![
+                Value::symbol(":move"),
+                eval_all(
+                    &answer("t1", r#""exit" "did:ma:runtime#kitchen" "key" "k1""#),
+                    &env,
+                )
+                .unwrap(),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+    let after_answer = eval_int("(get-prop \"sent-count\")", &env);
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#scheduler",
+            "did:ma:runtime#north-passage",
+            Value::list(vec![Value::symbol(":move-timeout"), Value::str("t1")]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), after_answer);
 }
 
 #[test]
@@ -3996,12 +4213,12 @@ fn passage_answer_relays_the_accepted_ctx_to_the_source_room() {
     eval_all("(on-message msg)", &env).unwrap();
 
     assert_eq!(
-        eval_str("(get-prop \"sent-target:2\")", &env),
+        eval_str("(get-prop \"sent-target:3\")", &env),
         "did:ma:runtime#room"
     );
     assert_eq!(
         eval_str(
-            "(ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"key\")",
+            "(ctx-text (car (cdr (get-prop \"sent-term:3\"))) \"key\")",
             &env
         ),
         "k1"
@@ -4011,7 +4228,7 @@ fn passage_answer_relays_the_accepted_ctx_to_the_source_room() {
     // never saw it.
     assert_eq!(
         eval_str(
-            "(ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"entrance\")",
+            "(ctx-text (car (cdr (get-prop \"sent-term:3\"))) \"entrance\")",
             &env
         ),
         "did:ma:runtime#room"
@@ -4053,7 +4270,7 @@ fn passage_answer_with_another_exit_redirects() {
     eval_all("(on-message msg)", &env).unwrap();
 
     assert_eq!(
-        eval_str("(get-prop \"sent-target:2\")", &env),
+        eval_str("(get-prop \"sent-target:3\")", &env),
         "did:ma:runtime#hall"
     );
 }
@@ -4093,12 +4310,12 @@ fn passage_answer_deny_is_relayed_and_terminal() {
     eval_all("(on-message msg)", &env).unwrap();
 
     assert_eq!(
-        eval_str("(get-prop \"sent-target:2\")", &env),
+        eval_str("(get-prop \"sent-target:3\")", &env),
         "did:ma:runtime#room"
     );
     assert_eq!(
         eval_str(
-            "(ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"deny\")",
+            "(ctx-text (car (cdr (get-prop \"sent-term:3\"))) \"deny\")",
             &env
         ),
         "No shoes."
@@ -4230,6 +4447,66 @@ fn room_move_result_removes_the_traveller_and_hands_over_the_ctx() {
         "(map-has-key? (children-map) \"did:ma:alice\")",
         &env
     ));
+}
+
+#[test]
+fn room_move_result_accepts_a_destination_on_another_runtime() {
+    let env = room_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#room");
+    config.insert("kind".to_string(), "/ma/room/0.0.1".to_string());
+    ma_scheme_actor::state::set_config(config);
+    eval_all(
+        r#"
+        (set-prop! "exits" (make-map "north" "did:ma:runtime#north-passage"))
+        (remember-child! (did-child-ctx "did:ma:alice" "Alice" "Alice"))
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:alice",
+            "did:ma:runtime#room",
+            eval_all(
+                r#"(list :move (make-map "traverseId" "t1" "direction" "north"))"#,
+                &env,
+            )
+            .unwrap(),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#north-passage",
+            "did:ma:runtime#room",
+            eval_all(
+                r#"(list :move (make-map "traverseId" "t1" "entrance" "did:ma:runtime#room" "exit" "did:ma:other-runtime#kitchen" "key" "k1"))"#,
+                &env,
+            )
+            .unwrap(),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert!(!eval_bool(
+        "(map-has-key? (children-map) \"did:ma:alice\")",
+        &env
+    ));
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:2\")", &env),
+        "did:ma:alice"
+    );
+    assert_eq!(
+        eval_str(
+            "(ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"exit\")",
+            &env
+        ),
+        "did:ma:other-runtime#kitchen"
+    );
 }
 
 #[test]

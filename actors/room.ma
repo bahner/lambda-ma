@@ -882,8 +882,7 @@
          (key (ctx-text ctx "key"))
          (nogo (ctx-text ctx "nogo"))
          (dest-valid? (and (non-empty-string? dest)
-                           (is-did-url? dest)
-                           (equal? (actor-runtime dest) (runtime)))))
+                           (is-did-url? dest))))
     (set! move-owners (map-delete move-owners tid))
     (cond
       ((non-empty-string? deny)
@@ -895,8 +894,10 @@
                  (list :move (make-map "traverseId" tid "deny" deny)))
        (reply-ok msg))
       ((not dest-valid?)
-       ; Never hand a traveller to a malformed or off-runtime destination: the
-       ; source room is the last gate before presence moves.
+       ; Never hand a traveller to a malformed destination: the source room is
+       ; the last gate before presence moves. A passage may legitimately
+       ; connect rooms on different runtimes; only a redirect proposed by the
+       ; destination itself is runtime-bound (see passage.ma).
        (ma-send! (canonical-actor did)
                  (list :move (make-map "traverseId" tid "deny" "invalid move answer")))
        (reply-ok msg))

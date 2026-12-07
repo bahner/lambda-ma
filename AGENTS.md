@@ -66,6 +66,14 @@ exists.
   succeed without a key or grant. `:entrance` redirects are followed only within
   the destination's own runtime and only within the hop limit.
 
+  A passage's two endpoint rooms may be hosted on different runtimes: the
+  passage is the cross-runtime link, and a source room MUST accept a terminal
+  answer whose `exit` names a full room DID-URL on any runtime. Only a redirect
+  proposed by the destination is runtime-bound. An accepted walk is also
+  bounded: if the far room never answers, the passage sends a terminal `deny`
+  on a one-shot timeout, so a lost or unreachable destination cannot strand the
+  traveller.
+
   An agent actor is its own traveller: `:wander [direction]` mints the
   `traverseId`, sends the walk ctx to its room (no direction lets the room pick
   an available exit), and completes the returned `:move` answer with `:enter`
