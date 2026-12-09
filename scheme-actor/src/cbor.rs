@@ -49,6 +49,7 @@ pub fn decode_cbor_value(cbor: &Cbor) -> EvalResult<Value> {
                 Ok(Value::str(s.clone()))
             }
         }
+        Cbor::Bytes(bytes) => Ok(Value::Bytes(bytes.clone())),
         Cbor::Integer(i) => Ok(Value::Int(integer_to_i64(*i, "CBOR integer")?)),
         Cbor::Float(x) => Ok(Value::Float(*x)),
         Cbor::Bool(b) => Ok(Value::Bool(*b)),
@@ -88,6 +89,7 @@ pub fn encode_cbor_value(value: &Value) -> EvalResult<Cbor> {
         Value::Bool(b) => Ok(Cbor::Bool(*b)),
         Value::Nil => Ok(Cbor::Null),
         Value::Str(s) => Ok(Cbor::Text(s.to_string())),
+        Value::Bytes(bytes) => Ok(Cbor::Bytes(bytes.clone())),
         Value::Symbol(s) if s.starts_with(':') => Ok(Cbor::Text(s.to_string())),
         Value::Symbol(_) => Err(EvalError::new(
             "cannot CBOR-encode a non-atom symbol without changing its type",
@@ -182,6 +184,13 @@ mod tests {
     fn map_rejects_non_text_keys() {
         let cbor = Cbor::Map(vec![(Cbor::Integer(1.into()), Cbor::Text("x".to_string()))]);
         assert!(decode_cbor_value(&cbor).is_err());
+    }
+
+    #[test]
+    fn bytes_roundtrip() {
+        let original = Value::Bytes(vec![0x00, 0x01, 0x7f, 0xff]);
+        let bytes = encode(&original).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), original);
     }
 
     #[test]

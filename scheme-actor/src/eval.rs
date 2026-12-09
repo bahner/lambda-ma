@@ -30,6 +30,7 @@ pub fn eval(expr: &Value, env: &Rc<Env>) -> EvalResult<Value> {
             Value::Int(_)
             | Value::Float(_)
             | Value::Str(_)
+            | Value::Bytes(_)
             | Value::Bool(_)
             | Value::Nil
             | Value::Map(_) => return Ok(expr),

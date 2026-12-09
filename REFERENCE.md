@@ -292,6 +292,57 @@ unbiased integer in `[0, n)`. Both require one positive integer argument.
 `ma-random` fails when the kind does not grant `ma_random_bytes` or the host
 cannot provide secure bytes; it never falls back to the actor-local PRNG.
 
+## Signed statements (COSE)
+
+Scheme actors can issue and check portable signed statements with two
+primitives:
+
+| Form | Result |
+| --- | --- |
+| `(sign value)` | opaque `bytes` holding a tagged `COSE_Sign1` |
+| `(verify signed-bytes)` | map `{issuer: string, data: bytes}` |
+
+`sign` signs a `bytes` value as-is; any other value is CBOR-encoded first. The
+runtime sets the protected `kid` to its own `#sign` method and the payload
+`issuer` to the calling entity's DID-URL, then signs with ML-DSA-65. An entity
+cannot name a different issuer, and there are no per-entity signing keys: the
+host runtime is the signer, and the `issuer` field is the host's attestation of
+which local entity acted.
+
+`verify` accepts tagged or untagged `COSE_Sign1` bytes and verifies only the
+outer object. A nested `COSE_Sign1` is ordinary `data`; the actor decides
+whether to verify it. The host resolves the signer's DID document when the
+`kid` names another runtime, and rejects an object whose `kid` is not that
+runtime's `#sign` assertion method.
+
+Because a signed object is itself data, signing it again nests the original
+statement byte-for-byte inside the new one. Relaying and countersigning is
+ordinary composition, not a separate protocol:
+
+```scheme
+;; Alice issues an intent; a room verifies it and attests it.
+(define intent (sign "alice wants exit42"))
+
+;; The room inspects the attested issuer and decides whether to trust it.
+(define verified (verify intent))
+
+;; Attest the original signed object: embed its bytes, never rebuild it.
+(define attestation
+  (sign (make-map "location" (map-ref (room-ctx) "actor")
+                  "intent" intent)))
+```
+
+Signing and verification are never automatic. A message carrying signed bytes
+is ordinary content; the receiving entity chooses when to call `verify`. The
+wire content type `application/cose; cose-type="cose-sign1"` is advisory
+metadata, not a dispatch trigger.
+
+A valid signature only says who signed the bytes. It does not make the
+statement true or give the signer authority; deciding that remains the
+receiver's job. The first standard use is expected to be passage traversal
+(intent → room attestation → passage approval); the traversal algorithm itself
+is not yet specified.
+
 ## Avatar transfer and inventory
 
 An avatar's inventory is an ordinary container created and owned by that

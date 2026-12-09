@@ -23,6 +23,9 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Str(Rc<str>),
+    /// An opaque byte string (e.g. a COSE object). Only produced by host
+    /// primitives; there is no reader syntax for it.
+    Bytes(Vec<u8>),
     Symbol(Rc<str>),
     Bool(bool),
     /// The empty list, `'()`.
@@ -165,6 +168,7 @@ impl Value {
             Value::Int(_) => "integer",
             Value::Float(_) => "float",
             Value::Str(_) => "string",
+            Value::Bytes(_) => "bytes",
             Value::Symbol(_) => "symbol",
             Value::Bool(_) => "boolean",
             Value::Nil => "nil",
@@ -184,6 +188,7 @@ impl fmt::Display for Value {
             Value::Int(i) => write!(f, "{i}"),
             Value::Float(x) => write!(f, "{x}"),
             Value::Str(s) => write!(f, "{s:?}"),
+            Value::Bytes(_) => write!(f, "#<bytes>"),
             Value::Symbol(s) => write!(f, "{s}"),
             Value::Bool(true) => write!(f, "#t"),
             Value::Bool(false) => write!(f, "#f"),
@@ -251,6 +256,7 @@ impl PartialEq for Value {
                 (*a as f64) == *b
             }
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => a == b,
             (Value::Symbol(a), Value::Symbol(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Nil, Value::Nil) => true,

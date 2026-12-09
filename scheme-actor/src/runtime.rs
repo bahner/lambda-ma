@@ -12,6 +12,8 @@ mod host {
         fn ma_set_state(input: Vec<u8>) -> Vec<u8>;
         fn ma_set_behaviour(input: Vec<u8>) -> Vec<u8>;
         fn ma_random_bytes(input: Vec<u8>) -> Vec<u8>;
+        fn ma_sign(input: Vec<u8>) -> Vec<u8>;
+        fn ma_verify(input: Vec<u8>) -> Vec<u8>;
     }
 
     pub fn send(input: &[u8]) -> Result<(), String> {
@@ -40,6 +42,14 @@ mod host {
 
     pub fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
         unsafe { ma_random_bytes(len.to_string().into_bytes()) }.map_err(|e| e.to_string())
+    }
+
+    pub fn sign(input: &[u8]) -> Result<Vec<u8>, String> {
+        unsafe { ma_sign(input.to_vec()) }.map_err(|e| e.to_string())
+    }
+
+    pub fn verify(input: &[u8]) -> Result<Vec<u8>, String> {
+        unsafe { ma_verify(input.to_vec()) }.map_err(|e| e.to_string())
     }
 }
 
@@ -73,6 +83,14 @@ mod host {
                 .to_string(),
         )
     }
+
+    pub fn sign(_input: &[u8]) -> Result<Vec<u8>, String> {
+        Err("ma_sign is only available compiled to wasm32 (no host to call natively)".to_string())
+    }
+
+    pub fn verify(_input: &[u8]) -> Result<Vec<u8>, String> {
+        Err("ma_verify is only available compiled to wasm32 (no host to call natively)".to_string())
+    }
 }
 
 use std::rc::Rc;
@@ -103,6 +121,8 @@ pub fn install(env: &Rc<Env>) {
         Rc::from("ma-random"),
         Value::Builtin("ma-random", b_ma_random),
     );
+    env.define(Rc::from("sign"), Value::Builtin("sign", b_sign));
+    env.define(Rc::from("verify"), Value::Builtin("verify", b_verify));
 }
 
 pub fn reply_to(msg: &crate::msg::MsgRecord, term: &Value) -> EvalResult<()> {
@@ -126,6 +146,40 @@ fn b_ma_random(args: &[Value]) -> EvalResult<Value> {
         })?;
         Ok(u64::from_be_bytes(bytes))
     })
+}
+
+fn b_sign(args: &[Value]) -> EvalResult<Value> {
+    let [value] = args else {
+        return Err(EvalError::new(format!(
+            "sign: expected exactly 1 argument, got {}",
+            args.len()
+        )));
+    };
+    let input = match value {
+        Value::Bytes(bytes) => bytes.clone(),
+        other => crate::cbor::encode(other)?,
+    };
+    host::sign(&input)
+        .map(Value::Bytes)
+        .map_err(|error| EvalError::new(format!("sign: {error}")))
+}
+
+fn b_verify(args: &[Value]) -> EvalResult<Value> {
+    let [value] = args else {
+        return Err(EvalError::new(format!(
+            "verify: expected exactly 1 argument, got {}",
+            args.len()
+        )));
+    };
+    let Value::Bytes(bytes) = value else {
+        return Err(EvalError::new(format!(
+            "verify: expected a signed byte string, found {}",
+            value.type_name()
+        )));
+    };
+    let response =
+        host::verify(bytes).map_err(|error| EvalError::new(format!("verify: {error}")))?;
+    crate::cbor::decode(&response)
 }
 
 fn b_ma_send(args: &[Value]) -> EvalResult<Value> {
@@ -269,6 +323,20 @@ mod tests {
         assert!(error
             .to_string()
             .contains("ma_random_bytes is only available compiled to wasm32"));
+    }
+
+    #[test]
+    fn sign_fails_closed_without_wasm_host() {
+        let error = b_sign(&[Value::str("hello")]).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("ma_sign is only available compiled to wasm32"));
+    }
+
+    #[test]
+    fn verify_requires_a_signed_byte_string() {
+        let error = b_verify(&[Value::str("not bytes")]).unwrap_err();
+        assert!(error.to_string().contains("expected a signed byte string"));
     }
 
     #[test]

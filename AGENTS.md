@@ -405,3 +405,11 @@ slot or queued replacement is required.
 `scheme-actor/` contains the generic Wasm host and common Scheme layers.
 `Makefile` builds and publishes them, then substitutes CIDs into
 `dist/lambda-ma.yaml`.
+
+Scheme actors expose `(sign value)` and `(verify signed-bytes)`. `sign` returns
+an opaque `bytes` value holding a tagged `COSE_Sign1`; the runtime sets the
+payload issuer to the calling entity's DID-URL and signs with the runtime's
+`#sign` key. `verify` returns the verified `{issuer, data}` map. A signed object
+is ordinary data, so signing an already-signed object nests it and forms an
+attestation chain. Kinds must declare `ma_sign` / `ma_verify` in
+`host_functions`. See `REFERENCE.md` §“Signed statements (COSE)”.
