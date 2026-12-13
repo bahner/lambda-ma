@@ -85,10 +85,9 @@
             (ctx-scheduler (ctx-text ctx "scheduler"))
             (ctx-rev (map-ref ctx "rev" #f)))
         (and (is-did? ctx-runtime)
-             (is-did-url? ctx-root)
+             (equal? ctx-root (string-append ctx-runtime "#root"))
              (is-did-url? ctx-entrance)
              (or (not ctx-scheduler) (is-did-url? ctx-scheduler))
-             (equal? (actor-runtime ctx-root) ctx-runtime)
              (number? ctx-rev)))
       #f))
 

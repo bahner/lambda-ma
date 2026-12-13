@@ -51,7 +51,7 @@
   (let ((root-url (root-service-ref "root"))
         (entrance (root-service-ref "start"))
         (scheduler (root-service-ref "scheduler")))
-    (if (and (is-did-url? root-url)
+    (if (and (equal? root-url (string-append (runtime) "#root"))
              (is-did-url? entrance)
              (or (not scheduler) (is-did-url? scheduler)))
         (let ((base (make-map "runtime" (runtime)
