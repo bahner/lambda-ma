@@ -46,57 +46,54 @@ exists.
   filtering or iterating over `children`.
 
   Passages are the deliberate structural exception. A passage is a top-level
-  node with two hardcoded endpoints, `entrance` and `exit`; it has no parent and
-  is a child of neither room. Each room keeps a separate `exits` map (local name
-  → passage DID-URL), published in its ctx as `exits`. That local name is purely
-  cosmetic: it is the word a player types, not authoritative room membership.
-  `exits?` derives from this map, never from `children`. One passage means one
-  lock, never one per player.
+  node with a published `endpoints` list; it has no parent and is a child of
+  neither room. Each room keeps a separate `exits` map (local name → passage
+  DID-URL), published in its ctx as `exits`. That local name is purely cosmetic:
+  it is the word a player types, not authoritative room membership. `exits?`
+  derives from this map, never from `children`. One passage means one lock,
+  never one per player.
 
-  Walking a passage is `:move` → `:move` → `:enter` → `:ok`. The traveller sends
-  `:move` to its room, which sends `:move <move-ctx>` to the passage. The passage routes
-  and authorises only — the traveller performs the move. Every movement carries
-  a `traverseId` minted by the traveller, and every hop ignores a result whose
-  `traverseId` does not match its live movement. A delegated `:enter`
-  (`msg.from` is the passage) authorises but MUST NOT commit presence; only
-  `msg.from` equal to `ctx.did` may commit. A source room accepts a terminal
-  move result, and a destination accepts a delegated `:move`/`:enter`, only from
-  a passage registered in its own `exits` map. A traversal `:enter` from a DID
-  that already holds committed presence is an idempotent repeat entry and MUST
-  succeed without a key or grant. `:entrance` redirects are followed only within
-  the destination's own runtime and only within the hop limit.
+  A walk is one signed intent and one signed commit. The traveller sends
+  `[:leave, <intent>]` to its room; the room verifies presence, signs an
+  attestation, and sends `[:traverse, <attestation>]` to the registered passage.
+  The passage selects one destination and sends `[:enter, <approval>]`; the
+  destination commits, signs a commit, and replies `[:ok, <commit>]`. The passage
+  then sends the source room `[:leave, <approval>]` and the traveller
+  `[:child, <ctx>, <commit>]`. The passage routes and authorises only — the
+  traveller performs the move. Every movement carries a `traverseId` minted by
+  the traveller, and every hop ignores a result for another id. A source room
+  MUST have the passage in `exits`; a destination needs no registration. An
+  approval carries exactly one proof: the source room's attestation, or a
+  house's user ctx. A destination that already holds committed presence
+  re-admits idempotently. A destination MAY redirect once; the redirect target
+  commits with both the approval and the redirect.
 
-  A passage's two endpoint rooms may be hosted on different runtimes: the
-  passage is the cross-runtime link, and a source room MUST accept a terminal
-  answer whose `exit` names a full room DID-URL on any runtime. Only a redirect
-  proposed by the destination is runtime-bound. An accepted walk is also
-  bounded: if the far room never answers, the passage sends a terminal `deny`
-  on a one-shot timeout, so a lost or unreachable destination cannot strand the
-  traveller.
+  A passage's endpoints may be hosted on different runtimes: the passage is the
+  cross-runtime link. A source room MUST accept an approval naming a full room
+  DID-URL on any runtime. A house, when present, is the source-side placement
+  and attribute authority and never admits; a destination need not trust or
+  share it.
 
   An agent actor is its own traveller: `:wander [direction]` mints the
-  `traverseId`, sends the walk ctx to its room (no direction lets the room pick
-  an available exit), and completes the returned `:move` answer with `:enter`
-  plus the issued key. It keeps one traversal in flight, in memory, and ignores
-  a result whose `traverseId` is not live; `:exits?` reads the exits from the
-  cached room ctx. A scheduled `:wander` is authorised because the scheduler
-  only ever dispatches back to the fragment that registered the schedule.
-  Scheduler registrations and the matching identity checks address the *host*
-  runtime's `#scheduler`, not the spatial runtime derived from `here`, so an
-  agent standing in another runtime's room still schedules on the runtime that
-  hosts it.
+  `traverseId`, signs the intent, sends it as `:leave` to its room (no direction
+  lets the room pick an available exit), and accepts only a `:child <ctx>
+  <commit>` whose chain names that intent. It keeps one traversal in flight, in
+  memory; `:exits?` reads the exits from the cached room ctx. A scheduled
+  `:wander` is authorised because the scheduler only ever dispatches back to the
+  fragment that registered the schedule. Scheduler registrations and the
+  matching identity checks address the *host* runtime's `#scheduler`, not the
+  spatial runtime derived from `here`, so an agent standing in another runtime's
+  room still schedules on the runtime that hosts it.
 
-  Registration and admission are separate. A room's `exits` map decides what it
-  shows; its keys decide who enters. One passage is one object, so it has
-  one lock. A room's `public` prop decides whether it admits directly or
-  requires a key. A private room always needs a key (a key issued for the live
-  traversal, or the runtime's break-glass `global_key`); there is no bypass by
-  owner identity, so gating is testable. A DID that already holds committed
-  presence is re-admitted without a key, because that presence is the claim; the
-  key is only required for a fresh admission. `global_key` is daemon-local: set
-  it in the runtime's `ma.yaml`, never over CRUD. A room created by `:dig`
-  starts `public: false` ("under construction"), and `:dig` reports the new
-  passage's lock secret.
+  Registration and admission are separate. A room's `exits` map is its consent
+  to be left and decides what it shows; the destination's policy decides entry.
+  One passage is one object, so it has one lock. A room's `public` prop decides
+  whether a passage may place a traveller directly; a `redirect` prop names a
+  room for a closed destination. A DID that already holds committed presence is
+  re-admitted because that presence is the claim. `global_key` admits a direct
+  entry only; it is daemon-local: set it in the runtime's `ma.yaml`, never over
+  CRUD. A room created by `:dig` starts `public: false` ("under construction"),
+  and `:dig` reports the new passage's lock secret.
 
   `roll-call-children` is the deliberate transient exception. While a
   roll-call is active it is a temporary working map containing children that
@@ -151,7 +148,7 @@ so the ctx can be re-generated and broadcast. It does not create a separate
 ctx declaration (`node-ctx-prop-keys` in `scheme-actor/node.ma`): adding a
 prop-backed attribute to that declaration is sufficient for a `set-prop!`
 change to re-announce. Kind files extend the same global list with their own
-keys — `entrance`/`exit` for passages, `ctx:rev`/`children`/`exits` for rooms and
+keys — `endpoints`/`locked` for passages, `ctx:rev`/`children`/`exits` for rooms and
 containers — never by duplicating the node keys.
 
 Consequences:

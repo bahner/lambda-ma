@@ -12,18 +12,22 @@ normative interoperability profile is
 The generated bootstrap contains `#root`, `#scheduler`, and the initial
 `#concourse` room. `#root` is the only parentless lambda-ma node.
 
-`#root :ctx?` returns a root-issued service map:
+`#root :ctx?` returns the runtime ctx:
 
 ```text
 {
   runtime: "did:ma:<runtime>",
   root: "did:ma:<runtime>#root",
-  scheduler: "did:ma:<runtime>#scheduler",
-  rev: 1
+  entrance: "did:ma:<runtime>#concourse",
+  scheduler: "did:ma:<runtime>#scheduler",   ; optional
+  rev: <number>
 }
 ```
 
-The root itself is a hardcoded local DID-URL and is not an entry in this map.
+`root` and `entrance` are full DID-URLs. `scheduler` is present only when the
+runtime advertises one. `rev` increases when a published value changes, so a
+repeated announcement of the same ctx is accepted unchanged. The same ctx is
+sent to a locally registered actor on `:register`.
 
 The `scheduler` service reference names the runtime that *hosts* the actor. A
 cross-runtime passage can leave a node's spatial runtime (`here`) naming a
@@ -35,56 +39,62 @@ scheduler can dispatch back to the entity.
 
 There is no identity entity. The bare controlling DID is `msg.from`.
 
-A direct `:enter` takes an optional self-sent actor ctx or nick string and
-carries no `traverseId`. A traversal `:enter` carries a movement ctx. There is
-no argument-free traversal form.
+A room admits presence by direct `:enter` or by a passage approval. A direct
+entry carries no traversal chain; a passage entry carries a signed approval.
 
 | Receiver | Verb | Result |
 | --- | --- | --- |
-| room | `:enter <move-ctx>` | Commits presence when `msg.from` is the traveller and replies with the committed child ctx: `actor`/`did`, `parent`, `name`, `nick`, `description`, `rev`. A delegated form is accepted only from a passage registered in this room's `exits`; it authorises only and never commits. The room replies `:ok` and sends the issued key back to the passage in a `:move`. A public room admits directly; a private room requires a `key` equal to `pending[did].key` for the same `traverseId`, or to `global_key`. A DID that already holds committed presence is re-admitted without a key, and this is checked first: a repeat entry is a presence refresh, not a new admission. |
-| room | `:move <move-ctx>` | Movement. A walk request from a present traveller is forwarded to the passage; the passage's answer removes the traveller and hands it the move ctx. A delegated `:move` (`exit` names this room) is accepted only from a registered exit, issues a key, and commits nothing. An accepted answer from an unregistered sender is refused, and a malformed accepted answer is treated as a refusal. |
-| room | `:dig <direction> [to <room-or-name>] [back <direction>] [with <code>]` | Owner-only. Creates a passage and, when `to` names no DID-URL, a new room. `back` is the local name the destination room gives the same passage; it defaults to `<direction>`, so the two ends need not share a word. Replies `Dug <direction> to <room> with key <key>` (the new passage's lock secret), then broadcasts `[:event, :dig, <digger-ctx>, <direction>]` once the passage is installed. The digger's client follows that broadcast by walking the direction. |
-| room | `:dig <passage-did-url> <name>` | Owner-only. Re-binds a passage in this room's `exits` map under `<name>`, dropping that passage's previous local name. A local rename only: the passage, its lock, and the far room are untouched, and the two rooms name the passage independently. |
-| room | `:exit <name> <passage-did-url>` | Binds a local (cosmetic) name to an existing passage in this room's `exits` map; the destination side of a dig uses it. Registering the same passage again replaces its local name. |
+| room | `:enter <ctx>` | Direct self-entry by a present DID or actor. Commits presence when the ctx is self-sent and names this room as parent. A DID that already holds committed presence is re-admitted without a key. |
+| room | `:enter <approval> [<redirect>]` | Passage entry. Verifies the passage-signed approval, exactly one proof, expiry, an optional redirect, and the room's admission policy. Commits presence, replies `[:ok, <commit>]`, reports `:did-ctx` to its house, and broadcasts its new children map. A public room admits directly; a private room needs `public: true` or a configured `redirect`. |
+| room | `:enter {key, …}` | Direct entry with the runtime `global_key`; no traversal chain. |
+| room | `:leave` | Argument-free self-departure. Idempotent. |
+| room | `:leave <intent>` | Traversal request from a present traveller. Verifies the signed intent, attests the traveller's child ctx, forwards `:traverse <attestation>` to the registered passage, and replies `[:ok, "accepted"]` or `[:error, reason]`. |
+| room | `:leave <approval>` | Source or location removal. Accepts only a passage in `exits`, verifies the approval and its proof against this room, removes the child, and saves. A repeat is an idempotent success. |
+| room | `:narrate <text> <approval> [<redirect>]` | Passage narration. Accepted when the approval's destination, proof location, or redirect destination is this room. The traveller is excluded from the broadcast. |
+| room | `:dig <direction> [to <room-or-name>] [back <direction>] [with <code>]` | Owner-only. Creates a passage and, when `to` names no DID-URL, a new room. `back` is the local name the destination room gives the same passage; it defaults to `<direction>`. Replies `Dug <direction> to <room> with key <key>` (the passage's lock secret), then broadcasts `[:event, :dig, <digger-ctx>, <direction>]` once the passage is installed. The digger's client follows that broadcast by walking the direction. |
+| room | `:dig <passage-did-url> <name>` | Owner-only. Re-binds a passage in this room's `exits` map under `<name>`, dropping that passage's previous local name, and tells the passage that this room is an endpoint. |
+| room | `:exit <name> <passage-did-url>` | Binds a local (cosmetic) name to an existing passage. A far-side dig sends a signed request; an owner may also bind directly. Registering the same passage again replaces its local name. |
+| room | `:fill <direction>` | Owner-only local fill: sends a signed fill request to the passage, drops the local exit, and broadcasts `[:event, :fill, <owner-ctx>, <direction>]`. |
+| room | `:fill <broadcast>` | Applies a passage-signed fill broadcast by dropping every local name for that passage. A broadcast signed by anyone else is refused. |
 | room | `:look`, `:who?`, `:occupants?`, `:things?`, `:exits?` | Direct room presentation. |
-| room | `:say`, `:emote` | Broadcasts an in-world event to present DID identities. |
+| room | `:say`, `:emote` | Broadcasts an in-world event to every child. |
 | room | `:narrate <text>` | Ambient narration, authorised for the owner, `#scheduler`, or the designated `trigger` child. |
 | room | `:narrate-to <did> <text>` | The same narration delivered to one child. |
-| passage | `:move <move-ctx>` | Routes a movement and relays the destination's answer to the `entrance` room, adding `entrance` back onto the answer. Only the `entrance` room may start one. If it cannot route an identified request, it sends a terminal `deny` rather than only an error reply. |
+| passage | `:traverse <attestation>` | Verifies the source room's attestation and its embedded intent, checks the lock, approves one destination, and sends `:enter <approval>`. With a house it asks the house for the user ctx and approves with `user`; without one it approves with the attestation. |
+| passage | `:traverse <intent>` | Direct traveller intent, accepted only when the passage has a house. Asks the house for the user ctx, then approves a destination as above. |
+| passage | `:endpoint <room> ["remove"]` | The room itself registers or removes its endpoint. |
+| passage | `:ends?` | The endpoint list. |
+| passage | `:traversal?` | The caller's recovery record, or `[:error, "none" | "expired"]`. |
+| passage | `:resume` | Re-sends the stored pending step to the destination or the traveller. |
 | passage | `:to? <from-room>` | The far end given the caller's room, or `"(none)"`. |
 | passage | `:locked?`, `:lock [secret]`, `:unlock <secret>` | Lock state. `:unlock` requires the lock secret or the runtime `global_key`; the owner has no bypass. |
 | passage | `:message <slot> <text>` | Sets a narration proposal by short slot. |
+| passage | `:fill <signed-request>` | Ends the passage and broadcasts the signed fill to every endpoint. |
 | root | `:ctx?`, `:register` | Runtime service ctx and subscriber registration. |
-| root | `:enter <move-ctx>` | Redirects: replies `[:entrance, <start-room>]`, or `[:deny, reason]` when no start room is configured. Never `[:ok, …]`. |
+| root | `:enter <ctx>` | Redirects: replies `[:entrance, <start-room>]`, or `[:deny, reason]` when no start room is configured. Never `[:ok, …]`. |
 
 Every node answers the standard read-only getters `:name?`, `:nick?`, and
 `:description?`. Rooms override them so an unnamed room reports `Construct`.
 
-A client accepts entry context only when the reply corresponds to its newest
-entry request and originates from the requested room. It also accepts a `:move`
-carrying a live `traverseId`, and `[:event, :narrate, <text>]` from the current
-room. Passage narration, when present, must come from a passage in the current
-room's `exits` map and carry the live `traverseId`.
+A client accepts a `:child` commit only when it carries the live intent's
+commit chain and the named parent is the room that signed it. It accepts
+`[:narrate, <text>]` from the current room and passage narration from a passage
+in the current room's `exits` map whose approval names a room it accepts.
 
-Clients leave a room with argument-free `:leave`. A client that commits
-presence in a different room SHOULD say goodbye to the room it was in with the
-same argument-free form, rather than relying solely on the house handoff; an
-unreachable or not-yet-deployed house must not leave a stale child behind. The
-room, not the client, remains authoritative for forgetting the child, and
-`:leave` is idempotent, so both paths may run. A client SHOULD also treat a
-room broadcast whose child ctx names a room other than its current room as
-another place's story: do not render or cache it, and send that room the same
-argument-free `:leave`.
+Clients leave a room with argument-free `:leave` when directly entering a
+different room. The room remains authoritative for forgetting the child, and
+`:leave` is idempotent. A client SHOULD also treat a room broadcast whose child
+ctx names a room other than its current room as another place's story: do not
+render or cache it, and send that room the same argument-free `:leave`.
 
 ## Actor hierarchy
 
 `/ma/node/0.0.1` provides one persisted `children` map keyed by each node's
 DID or full actor DID-URL. Rooms filter that map for bare-DID clients, agents,
 things, and triggers. Passages are not children: a passage is a top-level node
-with hardcoded `entrance`/`exit` endpoints, and each room keeps a separate
-`exits` map of local name → passage DID-URL published alongside `children` in
-its ctx. A bare DID has no identity entity, but remains a node in the room
-hierarchy.
+with a published `endpoints` list, and each room keeps a separate `exits` map of
+local name → passage DID-URL published alongside `children` in its ctx. A bare
+DID has no identity entity, but remains a node in the room hierarchy.
 
 Parent changes are target-accepted: a child sends `:parent <ctx>`, the target
 confirms `:child <ctx>`, the child commits, then informs its old parent. Each
@@ -191,13 +201,13 @@ is sufficient — there is no second list to keep in sync.
 
 ### Passage ctx
 
-A passage is a top-level node with two hardcoded endpoints. `extend-node-ctx` in
-`actors/passage.ma` adds:
+A passage is a top-level node with two or more known endpoints. `extend-node-ctx`
+in `actors/passage.ma` adds:
 
 | Field | Type | Source |
 | --- | --- | --- |
-| `entrance` | text | the room the traveller comes from |
-| `exit` | text | the room the traveller goes to |
+| `endpoints` | list of text | the rooms that have registered this passage |
+| `locked` | text `"true"` / `"false"` | `locked?` |
 
 ### Room ctx
 
@@ -236,12 +246,24 @@ child collection.
 
 ### Other small shapes
 
-- `move-ctx` — traversal payload: `did`, `traverseId`, `name`, `nick`, and the
-  optional `key`, `source`, `entrance`.
-- `pending[did]` — in-memory entry grant: `traverseId`, `key`, `arrive`,
-  `oarrive`.
-- `presentation-entry` — legacy projected entry for `who?`/`things?` replies
-  when no stored child ctx exists: `actor`, `kind`, `protocol`, `name`, `nick`,
+- `intent` — traveller-signed traversal request: `intent`, `did`, `source`
+  (optional for a direct intent), `passage`, `traverseId`, `expiresAt`, and
+  optional `issuedAt`, `presenceRev`, `name`, `nick`.
+- `attestation` — source-room-signed proof: `location`, `checkedAt`, `child`,
+  optional `house`, and the original `intent` bytes.
+- `user-ctx` — house-signed proof: `subject`, `location`, `child`, `attributes`,
+  `checkedAt`, `expiresAt`, and the original `intent` bytes.
+- `approval` — passage-signed routing decision: `destination`, `checkedAt`,
+  `expiresAt`, `nonce`, optional `texts`, and exactly one of `attestation` or
+  `user`.
+- `commit` — destination-signed completion: `commit: "traverse"`, the
+  `approval` bytes, optional `redirect` bytes and `repeat: true`, the committed
+  `ctx`, and `committedAt`.
+- `traversal record` — in-memory passage record keyed by traveller DID:
+  `intent`, `attestation`, `user`, `location`, `destination`, `approval`,
+  `commit` or `redirect`, `updatedAt`, `expiresAt`.
+- `presentation-entry` — projected entry for `who?`/`things?` replies when no
+  stored child ctx exists: `actor`, `kind`, `protocol`, `name`, `nick`,
   `description`.
 
 ## Roll-call
@@ -339,9 +361,9 @@ metadata, not a dispatch trigger.
 
 A valid signature only says who signed the bytes. It does not make the
 statement true or give the signer authority; deciding that remains the
-receiver's job. The first standard use is expected to be passage traversal
-(intent → room attestation → passage approval); the traversal algorithm itself
-is not yet specified.
+receiver's job. Passage traversal is the standard use: traveller intent, source
+room attestation, passage approval, destination commit. The shapes and checks
+are in the profile (§3 and §4); this reference describes the shipped verbs.
 
 ## Avatar transfer and inventory
 
@@ -363,127 +385,105 @@ unlocked by its owner.
 
 ## Passage locks
 
-A passage is a single top-level node with ends `entrance` and `exit`; each
-endpoint room registers the same object in its own `exits` map under its own
-local name. One passage is one object, and therefore one lock — never one per
-end, never one per player.
+A passage is a single top-level node with known endpoint rooms. Each endpoint
+room registers it in its own `exits` map under its own local name. One passage
+is one object, and therefore one lock — never one per end, never one per
+player.
 
 Passages use the same `:lock <secret>` contract as containers, addressed
-directly to the passage; its owner or its `entrance` room may lock it. A locked
-passage answers a move with `deny` at once, and the `entrance` room fires the
-`nogo` event. A lock is global: a traveller holding the secret presents it with
+directly to the passage. Its owner or any known endpoint may lock it. A locked
+passage refuses `:traverse` at once with a terminal error, without contacting a
+destination. A lock is global: a traveller holding the secret presents it with
 `unlock <name> with <secret>`, which sends `:unlock <secret>` to the passage.
 The runtime `global_key` also opens any locked passage.
 
 A locked passage is a door, not a wall. It stops this route only.
 
-## Traversal and entry keys
+## Traversal
 
-A walk is `:move` to the room, `:move` to the passage, `:move` to the
-destination, then `:enter` by the traveller.
+A walk is one signed intent and one signed commit. The traveller signs the
+intent; the source room attests the traveller's stored child ctx; the passage
+approves exactly one destination; the destination commits presence. The
+normative checks are in the profile (§3, §4.2).
 
 ```text
-traveller → source room    [:move, { traverseId, direction, key? }]
-source room → passage      [:move, { did, traverseId, name, nick, key?, entrance }]
-passage → destination      [:move, { …, exit }]
-destination → passage      [:move, { traverseId, exit, key }]  |  [ … "deny" … ]
-passage → source room      [:move, { traverseId, exit, key, entrance }]  |  [ … "deny" … ]
-source room → traveller    [:move, { traverseId, exit, key }]  |  [ … "deny" … ]
-traveller → exit room      [:enter, { did, traverseId, name, nick, key }]
+traveller → source room    [:leave, <intent>]
+source room → passage      [:traverse, <attestation>]
+passage → destination      [:enter, <approval>]
+destination → passage      [:ok, <commit>] | [:redirect, <redirect>]
+                           | [:error, { traverseId, reason }]
+passage → source room      [:leave, <approval>]
+passage → traveller        [:child, <ctx>, <commit>]
 ```
 
-`traverseId` is minted by the traveller, is ephemeral, and identifies one
-intended movement. Every hop carries it unchanged and ignores anything else.
-`entrance` on the answer names the room that started the walk, so a room can
-recognise the passage's relay as the outcome of its own live traversal rather
-than a new walk request. `key` is an admission credential, opaque to forwarders
-and read only by the
-destination. `entrance` names the room the traveller leaves; `exit` names the
-room it enters.
+`traverseId` is minted by the traveller, identifies one movement, and is reused
+only to retry that movement. A traveller keeps at most one live intent and
+ignores a terminal result for another id.
 
-A passage's two endpoint rooms may be hosted on different runtimes. The source
-room accepts a terminal answer naming a full room DID-URL on any runtime; only
-a redirect proposed by the destination must stay within that destination's own
-runtime, so a traversal key is never presented across a redirect boundary.
+**Attested form.** A passage without a house uses the source room's
+attestation. The source room must have the passage in its `exits`; the
+destination needs no registration. The approval carries `attestation` and no
+`user`, and the source room removes the traveller when the passage relays the
+approval back with `:leave`.
 
-A passage bounds every accepted walk: if the destination never answers, a
-one-shot scheduler timeout sends the source room a terminal `deny` instead. A
-traveller therefore cannot wait forever for a lost or unreachable far room.
+**House-vouched form.** A passage with a `ctx.house` asks that house for a
+`user` ctx and uses its `location`; a room's attestation is provenance only.
+The approval carries `user` and no `attestation`, and the passage sends `:leave`
+to the house-named location room. A direct intent (`[:traverse, <intent>]` from
+the traveller) is accepted only by a house-enabled passage. House never admits
+anyone; the destination applies its own policy.
+
+**Destination selection.** The passage selects a destination from its known
+endpoints, or names another room by local policy. Selection is deterministic for
+the same intent and `traverseId`. A destination may answer `[:redirect,
+<redirect>]` instead of a commit; the passage follows one redirect and refuses a
+second. The redirected room commits with both the approval and the redirect
+embedded in its commit.
+
+**Recovery.** A passage keeps one in-memory record per traveller, keyed by
+`intent.did`, and replaces it on a new intent. `:traversal?` returns the caller's
+record or `"none"`/`"expired"`; `:resume` re-sends the stored `:enter` or
+`:child` step. The record is a delivery aid, never authority.
 
 An agent actor is its own traveller: `:wander [direction]` mints the
-`traverseId`, sends the walk ctx to its current room (no direction lets the
-room choose an available exit), and completes the returned `:move` answer with
-`:enter` at the established exit, presenting the issued `key`. It keeps one
-walk in flight, in memory, and ignores a result whose `traverseId` is not
-live. Its `:exits?` returns the exits from the room ctx cached in the last
-`:child` ack.
-
-Before that `:enter` the traveller sets the destination as its
-`pending-parent`. The destination's `:child` ack is a *commit*, and a commit is
-only accepted for the pending parent; without it the traveller would keep
-naming the room it just left while the destination already lists it.
-
-A traversal narrates the departure exactly once. The source room forgets the
-traveller and broadcasts `:leave` when it relays the move answer; the
-traveller's later parent-change notification (`:parent` naming the new room)
-finds no stored child there, so it is an idempotent no-op. Never narrate
-`:leave` for a child that is not stored.
-
-A room that admits a traveller through `:move` keeps the traveller's own ctx
-when it is a self-sent actor ctx (`traveller-child-ctx`), so an agent stays an
-agent and a thing stays a thing. Only a bare-DID client, whose movement ctx
-carries just `did`/`name`/`nick`, gets the synthesised `h00man` presence. The
-traversal-only `traverseId` and `key` fields are not stored in the child ctx.
-
-**Pending state.** A destination that accepts a delegated `:move` records
-`pending[did] = { traverseId, key, arrive, oarrive }`, in memory only, and the
-traveller's `:enter` consumes it. A passage keeps one in-flight record per
-`traverseId` so it can match the destination's answer and bound redirects.
+`traverseId`, signs the intent, and sends it as `:leave` to its current room. It
+keeps one traversal in flight and accepts only a `:child <ctx> <commit>` whose
+chain names that intent. `:exits?` reads the exits from the room ctx cached in
+the last `:child` ack.
 
 A DID already present in the destination room is admitted again regardless of
-`key`: presence is the claim, so a repeat entry (for example a client
-reconnecting or republishing its identity) refreshes the existing child
-instead of requiring a key that first entry already consumed.
+policy: presence is the claim, so a repeat entry refreshes the existing child
+instead of treating it as a new admission.
 
-**Registration is not admission.** A room's `exits` map decides only what the
-room shows. A passage is two-way when both endpoint rooms have registered it;
-the far side does that with `:exit <name> <passage-did-url>`.
-
-**Redirects.** An answer whose `exit` names a different room is a redirect. It
-must stay on the destination's own runtime, and a traversal follows at most
-three.
-
-The break-glass `global_key` is daemon-local: it is set in the runtime's
-`ma.yaml`, is never exposed or writable over CRUD, and is injected into the
-actor config map that `(ma-get-config-key "global_key")` reads.
+**Registration is not admission.** A room's `exits` map decides what it shows
+and is its consent to be left. A destination's admission policy decides entry.
 
 ## Narration
 
-Presence narration is proposed by the passage and fired by a room as a world
-event to all of its children:
+Presence narration is proposed by the passage and sent as `:narrate` to the
+destination room, the source (or house-named location) room, and the traveller.
+A room accepts passage narration only when the approval's destination, the
+proof's `location`, or the redirect destination is that room. It broadcasts to
+every child except the traveller. A passage-mediated `:enter` or `:leave` is
+otherwise silent: the room does not invent its own arrival or departure event.
+
+The six text slots are:
 
 | Field | Audience |
 | --- | --- |
 | `leave` | the traveller, on departure |
-| `oleave` | the others in the `entrance` room |
+| `oleave` | the others in the source room |
 | `arrive` | the traveller, on arrival |
-| `oarrive` | the others in the `exit` room |
+| `oarrive` | the others in the destination room |
 | `nogo` | the traveller, on refusal |
-| `onogo` | the others in the `entrance` room |
-
-Each recipient renders the traveller-facing text when the subject is itself,
-otherwise the others-facing text. The passage's text beats the room default, and
-the room may override either. Presence narration is one-way.
+| `onogo` | the others in the source room |
 
 The props are `leave_msg`, `oleave_msg`, `arrive_msg`, `oarrive_msg`,
 `nogo_msg`, and `onogo_msg`, set with `:message <slot> <text>` or
-`:prop <key> <text>`.
-
-Passage narration is free-form text describing the journey itself. The
-reference room currently sends an `[:event, :narrate, <text>]` notice directly
-to the arriving traveller, composed from the traversal grant's `arrive` value. A
-passage-originated narration, when implemented, must be accepted only from a
-passage in the current room's `exits` map and must carry the live `traverseId`.
+`:prop <key> <text>`. The passage may compose its own text from these slots or
+send its own. A repeat commit is relayed without narration. The room's own
+`:narrate` and `:narrate-to` verbs remain owner, scheduler, and trigger tools
+outside traversal.
 
 ## Replies and events
 

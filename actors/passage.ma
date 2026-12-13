@@ -141,8 +141,11 @@
          (did (ctx-text p "did"))
          (tid (ctx-text p "traverseId")))
     (if (non-empty-string? did)
-        (ma-send! (canonical-actor did)
-                  (list :error (make-map "traverseId" tid "reason" reason)))
+        (begin
+          (ma-send! (canonical-actor did) (list :narrate (nogo-text)))
+          (ma-send! (canonical-actor did)
+                    (list :error (make-map "traverseId" tid "reason" reason)))
+          #f)
         #f)
     (reply-error msg reason)))
 

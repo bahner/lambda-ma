@@ -27,9 +27,9 @@ Lambda-ma owns the actor behaviours and wire contract, not duplicate client-libr
 sources.
 
 The bootstrap creates `#root`, `#scheduler`, and `#concourse`.
-`#root :ctx?` exposes the runtime service directory; only `#root` is required
-in a given runtime. A bare DID enters a room directly with `:enter`; the room
-replies with the committed DID ctx.
+`#root :ctx?` publishes the runtime ctx with `runtime`, `root`, `entrance`, an
+optional `scheduler`, and a revision. A bare DID enters a room directly with
+`:enter`; the room replies with the committed DID ctx.
 
 A client that has no room address yet sends `:enter` to `#root`, which always
 replies `[:entrance, <room>]` naming a room to enter — the configured `start`
@@ -39,25 +39,29 @@ Claimed containers support owner-controlled locks. An owner may use `:lock` or
 `:unlock`; `:lock <secret>` additionally grants anyone with that secret access
 to `:unlock <secret>`, until the owner replaces it with another `:lock` call.
 
-A passage is one top-level two-ended node; a room references it by a cosmetic
-local name in its own `exits` map. A dug passage is named separately by each
-room: `dig down to "Top of a very large tree" back up` names it `down` here
+A passage is one top-level node with known endpoints; a room references it by a
+cosmetic local name in its own `exits` map. A dug passage is named separately by
+each room: `dig down to "Top of a very large tree" back up` names it `down` here
 and `up` in the new room, and a plain `dig down` names it `down` at both ends.
 `dig <passage-did-url> <name>` renames this room's local entry later without
 touching the passage or the far room. Passages use the same `:lock <secret>`
-contract as containers, addressed directly: the owner or the `entrance` room
-locks it, and a traveller holding the secret presents it with
+contract as containers, addressed directly: the owner or any endpoint room may
+lock it, and a traveller holding the secret presents it with
 `unlock <direction> with <secret>` to open the passage (a lock is global: locked
 is locked, unlocked is unlocked, for everyone). There is no owner unlock
 bypass; the runtime `global_key` also opens it.
 
-Walking a passage, `go <direction>`, sends `:move` to the room, which sends `:move`
-to the passage. The passage routes and authorises; the destination answers with a key
-and the traveller enters with it. Every movement carries a `traverseId` minted
-by the traveller, so a late answer to an abandoned move is ignored. A public
-room admits directly; a room with `public: false` requires a key, so nobody can
-jump in. One passage is one object: registering it in both endpoint rooms
-is what makes it two-way.
+Walking a passage, `go <direction>`, sends a signed intent as `:leave` to the
+room. The room attests the traveller's presence and forwards the attestation to
+the passage; the passage approves one destination and sends `:enter`; the
+destination commits and returns a signed commit, and the passage relays the
+committed ctx to the traveller. A traveller keeps one intent in flight, so a
+late answer to an abandoned movement is ignored. A passage without a house uses
+the source room's attestation; a passage with a house asks it for a fresh user
+ctx instead. The source room must register the passage in `exits`; the
+destination needs no registration and applies its own admission policy. One
+passage is one object: registering it in both endpoint rooms is what makes it
+two-way.
 
 The normative contract is
 [ma-lambda-ma-v1.md](../ma-spec/runtime/ma-lambda-ma-v1.md). Local actor APIs

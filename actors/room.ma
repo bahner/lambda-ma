@@ -341,22 +341,16 @@
 
 ; A traveller that presents its own actor ctx (an agent, thing, or container)
 ; keeps that ctx as its room child, exactly as a direct `:enter` does; only a
-; bare-DID client, whose movement ctx carries just did/name/nick, gets the
-; synthesised h00man presence. Traversal-only fields are dropped, and the room
-; is authoritative for the parent field.
+; bare-DID client, whose presence ctx carries just did/name/nick, gets the
+; synthesised h00man presence. The room is authoritative for the parent.
 (define (traveller-child-ctx entry msg did name nick)
   (if (actor-ctx? entry msg)
-      (map-set (map-delete (map-delete entry "traverseId") "key")
-               "parent" (canonical-actor (self)))
+      (map-set entry "parent" (canonical-actor (self)))
       (did-child-ctx did name nick)))
 
-(define (room-deny-text)
-  (let ((t (get-prop "nogo_msg")))
-    (if (non-empty-string? t) t "The room refuses you entry.")))
-
 ; A room is public (a bare DID may `:enter`) unless `public` is present and
-; falsy. A private room admits a traversal grant key or the runtime's global
-; (owner) key.
+; falsy. A private room admits a passage approval only through its admission
+; policy, and the runtime `global_key` admits a direct entry.
 (define (public?)
   (let ((value (get-prop "public")))
     (cond ((not (has-prop? "public")) #t)

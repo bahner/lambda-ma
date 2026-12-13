@@ -17,17 +17,18 @@ Lambda-ma is a direct-DID world profile.
 
 ## Entry and presence
 
-A bare DID sends `:enter` to a room. The room records DID presence keyed by
-that DID, broadcasts an arrival when appropriate, and replies with the
-committed `{ parent, name, nick, description, rev }` ctx value. A client accepts
-only the reply matching its active request from that addressed room.
+A bare DID sends `:enter` to a room. The room records DID presence as a child
+keyed by that DID, broadcasts only when its own policy says so, and replies with
+the committed `{ parent, name, nick, description, rev }` ctx value. A client
+accepts only the reply matching its active request from that addressed room.
 
-DID presence is room-local state. It is not an entity and is not a node child.
-Node `children` remains the single actor ctx map keyed by full actor DID-URL.
+DID presence is room-local state stored in the room's single `children` map. It
+is not an entity, but it is a node child like any actor; a bare-DID client has
+no identity actor behind it.
 
 A client with no known room address sends `:enter` to `#root` instead. Root
 always replies `[:entrance, <room>]`, naming a room to enter — the configured
-`start` room by default.
+`start` room (`entrance` in the runtime ctx) by default.
 
 ## Authority and transfer
 
@@ -52,59 +53,58 @@ bare `:lock` is idempotent and preserves an existing stored secret.
 
 ## Passage locks
 
-A passage is a single top-level node with two hardcoded endpoints, `entrance`
-and `exit`; each room references it by a cosmetic local name in its own `exits`
-map. Its owner or its `entrance` room may lock it directly with `:lock
-<secret>`. Any caller holding that secret, or the runtime `global_key`, may
-`:unlock <secret>`, which opens the passage for everyone (a lock is global, never
-per player). There is no owner unlock bypass: the owner and the `entrance` room
-present the secret too, so the gate is testable. A locked passage answers a move
-with a `deny` field at once; the source room broadcasts the `nogo` event (the
-`nogo_msg` prop, default `This is not the way.`) and sends the traveller a
-`:move` carrying `deny`, and the traveller stays in the source room.
+A passage is a single top-level node with known endpoint rooms; each room
+references it by a cosmetic local name in its own `exits` map. Its owner or any
+endpoint room may lock it directly with `:lock <secret>`. Any caller holding
+that secret, or the runtime `global_key`, may `:unlock <secret>`, which opens
+the passage for everyone (a lock is global, never per player). There is no
+owner unlock bypass: the owner and endpoint rooms present the secret too, so the
+gate is testable. A locked passage refuses a traversal at once with a terminal
+error and sends the traveller the `nogo` text (the `nogo_msg` prop, default
+`This is not the way.`). The traveller stays in the source room.
 
 ## Traversal
 
-Walking a passage is `:move` → `:move` → `:enter` → `:ok`. The traveller sends
-`:move { direction, traverseId }` to the room, which sends `:move <move-ctx>` to
-the passage. The passage routes and authorises: it sends `:move <move-ctx>` to
-the destination, follows a `:move` answer whose `exit` names a different room as
-a bounded on-runtime redirect, and answers the source room with `{ traverseId,
-exit, key, entrance }`. The source room then hands the traveller `{ exit, key }`,
-and the traveller enters the destination with `:enter <move-ctx>`. The passage
-never moves anyone; it orchestrates. A passage's endpoint rooms may be hosted
-on different runtimes; only a redirect proposed by the destination is
-runtime-bound. An accepted walk is bounded: if the far room never answers, a
-one-shot scheduler timeout sends the source room a terminal `deny`, so a lost
-or unreachable destination cannot leave the traveller waiting forever.
+A walk is one signed intent and one signed commit. The traveller sends
+`[:leave, <intent>]` to the source room; the room verifies presence, signs an
+attestation, and sends `[:traverse, <attestation>]` to the passage. The passage
+selects one destination and sends `[:enter, <approval>]`. The destination
+commits, signs a commit, and replies `[:ok, <commit>]`. The passage then sends
+the source room `[:leave, <approval>]` and the traveller `[:child, <ctx>,
+<commit>]`. The passage never moves anyone; it orchestrates.
+
+A passage without a house approves with the source room's attestation. A
+passage with a house asks it for a fresh user ctx and approves with that instead;
+the source room's attestation is provenance only. A direct intent from the
+traveller is accepted only by a house-enabled passage. A destination may redirect
+once; the redirected room commits with both the approval and the redirect. A
+passage's endpoints may be hosted on different runtimes.
 
 An actor can be its own traveller. An agent's `:wander [direction]` mints the
-`traverseId`, sends the walk ctx to its current room (omitting `direction` lets
-the room pick an available exit), and completes the returned `:move` answer
-with `:enter` and the issued key. `:exits?` reports the exits in the room ctx
-cached from its last `:child` ack. Only one walk is in flight at a time, and it
-is memory-only.
+`traverseId`, signs the intent, and sends it as `:leave` to its current room
+(omitting `direction` lets the room pick an available exit). It accepts only a
+`:child <ctx> <commit>` whose chain names that intent, keeps one traversal in
+flight, and reads `:exits?` from the room ctx cached in its last `:child` ack.
 
 A dig reports its direction in the room's `:dig` broadcast only after the
 passage is installed. The digger's own client follows that broadcast by walking
 the named direction; other occupants only see the narration.
 
-A room is public unless `public` is `false`. A room created by `:dig` starts
-`public: false` (under construction), so travellers need a key until its
-builder makes it public. A private room always needs a key for `:enter` — a key
-issued for a live traversal, or the runtime's break-glass `global_key` — for
-owner and traveller alike (there is no bypass by owner identity, so gating is
-testable). `:dig` mints the new passage's lock secret and reports it; that
-secret opens the passage, not the room. Registration and admission are separate:
-a room's `exits` map decides only what it shows, never who may enter. The
-`global_key` is daemon-local: set it in the runtime's `ma.yaml`, where it is
-protected from CRUD, and it is injected into the actor config map read by
-`(ma-get-config-key "global_key")`.
+A room is public unless `public` is present and falsy. A room created by `:dig`
+starts `public: false` (under construction), so a passage cannot place a
+traveller there until its builder opens it or configures a redirect. A private
+room admits a passage approval only through its own admission policy; the
+runtime break-glass `global_key` admits a direct entry, never a passage entry.
+`:dig` mints the new passage's lock secret and reports it; that secret opens the
+passage, not the room. Registration and admission are separate: a source room's
+`exits` map is its consent to be left, and the destination's policy decides
+entry. The `global_key` is daemon-local: set it in the runtime's `ma.yaml`,
+where it is protected from CRUD, and it is injected into the actor config map
+read by `(ma-get-config-key "global_key")`.
 
-A DID that already holds committed presence in the room is re-admitted without
-a key: a repeat `:enter` is a presence refresh, not a new admission, and
-first-entry keys (such as a traversal grant) are consumed. A DID that is not
-already present still needs a key.
+A DID that already holds committed presence in a room is re-admitted without
+policy: presence is the claim. A DID that is not already present is admitted
+only by the room's policy (public, redirect, or the global key for direct entry).
 
 ## Replies and events
 

@@ -51,8 +51,8 @@ room:
 @runtime#root:enter
 ```
 
-Root replies `[:entrance, <room>]`; enter that room with the same traversal. The
-client supplies `did` and a fresh `traverseId` for you.
+Root replies `[:entrance, <room>]`; enter that room directly. The client
+supplies the presence ctx for you.
 
 The room's reply is the current DID ctx. Plain focused commands and direct
 methods both address that confirmed room; there is no intermediate actor.
@@ -110,12 +110,12 @@ identity.
 
 ## Lock a passage
 
-A passage is one top-level two-ended node (`entrance` and `exit`); a room
-references it by a cosmetic local name in its `exits` map. Its owner or its
-`entrance` room may lock it directly. The secret contract is the same as for
-containers: anyone holding the secret may unlock the passage, and a lock is
-global — locked is locked for everyone until it is unlocked again. The owner has
-no unlock bypass; the `global_key` also opens it.
+A passage is one top-level node with known endpoint rooms; a room references it
+by a cosmetic local name in its `exits` map. Its owner or any endpoint room may
+lock it directly. The secret contract is the same as for containers: anyone
+holding the secret may unlock the passage, and a lock is global — locked is
+locked for everyone until it is unlocked again. The owner has no unlock bypass;
+the `global_key` also opens it.
 
 ```text
 lock mirror with supersecret
@@ -124,19 +124,18 @@ unlock mirror with supersecret
 
 `unlock mirror with supersecret` opens a locked passage for everyone; a
 following `go mirror` then walks through. Without the secret the passage refuses
-the move, the room broadcasts a `:nogo` event to the room and sends the
-traveller a `:move` carrying `deny`, using the `nogo_msg` prop (default `This is
-not the way.`).
+the traversal with `[:error, {traverseId, reason}]` and sends the traveller the
+`nogo` text (the `nogo_msg` prop, default `This is not the way.`). The room
+broadcasts only the passage's own narration; it does not invent a refusal event.
 
 An administrator can set `global_key: <secret>` in the runtime's `ma.yaml`. It is
 daemon-local and protected from CRUD; presenting it opens any locked passage and
 admits its holder to any private room.
 
 Passage narration props use the LambdaCore names (`leave_msg`, `oleave_msg`,
-`arrive_msg`, `oarrive_msg`, `nogo_msg`, `onogo_msg`); the owner or the
-`entrance` room sets them with `:message <slot> <text>` or
-`:prop <key> <text>`. The short slot names are `leave`, `oleave`, `arrive`,
-`oarrive`, `nogo`, and `onogo`:
+`arrive_msg`, `oarrive_msg`, `nogo_msg`, `onogo_msg`); the owner or any endpoint
+room sets them with `:message <slot> <text>` or `:prop <key> <text>`. The short
+slot names are `leave`, `oleave`, `arrive`, `oarrive`, `nogo`, and `onogo`:
 
 ```text
 prop mirror nogo_msg None shall pass!
@@ -172,11 +171,12 @@ failure than a genuinely empty room.
 
 A roll-call only contacts the children the room already has, so it cannot
 re-attach a node the room has forgotten — for example an agent whose `:start`
-announcement reached the room before the room itself had loaded, or a move whose
-`:enter` was refused. Such a node keeps its cached parent and repairs the link
-on its next message, so it recovers on the next scheduled or user-initiated
-action. While a move is still waiting for the destination's `:child`, the repair
-targets the pending destination instead, never the room the agent just left.
+announcement reached the room before the room itself had loaded, or an entry
+whose `:enter` was refused. Such a node keeps its cached parent and repairs the
+link on its next message, so it recovers on the next scheduled or user-initiated
+action. While a handshake is still waiting for the destination's `:child`, the
+repair targets the pending destination instead, never the room the agent just
+left.
 
 ## Profile references
 
