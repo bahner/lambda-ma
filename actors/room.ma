@@ -350,14 +350,6 @@
                "parent" (canonical-actor (self)))
       (did-child-ctx did name nick)))
 
-; ── Traversal (exit-routed movement) ─────────────────────────────────────
-; Memory-only: traveller DID -> the authorisation this room issued for one
-; traversal. In-flight grants need not survive reload/reboot.
-(define move-grants (make-map))
-
-; Memory-only: traverseId -> traveller DID, for a walk this room is driving.
-(define move-owners (make-map))
-
 (define (room-deny-text)
   (let ((t (get-prop "nogo_msg")))
     (if (non-empty-string? t) t "The room refuses you entry.")))
@@ -421,86 +413,296 @@
   (let ((t (move-traveller ctx msg)))
     (or (same-actor? (msg-from msg) t) (equal? (msg-from msg) t))))
 
-; A delegate (an exit) asks this room to authorise one traveller. The room never
-; commits presence here: it answers with the key the traveller must present.
-(define (deny-delegation! msg ctx reason)
-  ; A delegated move is part of a walk already in flight. Send the terminal
-  ; deny to the caller as well as the technical error, so the passage can
-  ; relay a refusal instead of leaving the source room waiting.
-  (let ((tid (ctx-text ctx "traverseId")))
-    (if (non-empty-string? tid)
-        (ma-send! (canonical-actor (msg-from msg))
-                  (list :move (make-map "traverseId" tid "deny" reason)))
-        #f))
-  (reply-error msg reason))
+; ── COSE traversal (room side) ───────────────────────────────────────────
 
-(define (handle-delegated-enter! msg ctx)
-  (if (not (registered-exit? (msg-from msg)))
-      (deny-delegation! msg ctx "only a registered exit may delegate entry")
-      (let* ((did (ctx-text ctx "did"))
-             (tid (ctx-text ctx "traverseId"))
-             (exit (canonical-actor (msg-from msg)))
-             (issued (number->string (ma-random 1000000000000))))
-        (if (and (non-empty-string? did) (non-empty-string? tid))
-            (begin
-              (set! move-grants
-                (map-set move-grants did
-                  (make-map "traverseId" tid
-                            "key" issued
-                            "arrive" (let ((t (ctx-text ctx "arrive")))
-                                       (if (non-empty-string? t) t "You arrive."))
-                            "oarrive" (let ((t (ctx-text ctx "oarrive")))
-                                        (if (non-empty-string? t) t "arrives.")))))
-              (ma-send! exit (list :move
-                                   (make-map "traverseId" tid "exit" (canonical-actor (self)) "key" issued)))
-              (reply-ok msg))
-            (ma-send! exit (list :move
-                                 (make-map "traverseId" (if (non-empty-string? tid) tid "")
-                                           "exit" (canonical-actor (self))
-                                           "deny" "enter requires did and traverseId")))))))
+; Memory-only: approval nonces already consumed. A repeat for a traveller who
+; is already a child is an idempotent success; a different traveller reusing
+; a nonce is refused. The set need not survive reload/reboot.
+(define approval-nonces (make-map))
 
-; Commit the arrival the room already authorised. The narration is the room's
-; own choice: the exit's proposal, or the room default.
-(define (commit-move-entry! msg grant ctx)
-  (let* ((did (msg-from msg))
-         (name (did-name-from-entry (list ctx) did))
-         (nick (did-nick-from-entry (list ctx) did))
-         (was-present (member-entry? did (occupants)))
-         (child (traveller-child-ctx ctx msg did name nick))
-         (arrive  (let ((t (ctx-text grant "arrive")))  (if (non-empty-string? t) t "You arrive.")))
-         (oarrive (let ((t (ctx-text grant "oarrive"))) (if (non-empty-string? t) t (string-append name " arrives.")))))
-    (remember-child! child)
-    (ma-save-state!)
-    (if was-present #f
-        (broadcast-term-except did (list :arrive (map-set child "narrate" oarrive))))
-    (ma-reply! msg (list :ok child))
-    (broadcast-room-ctx!)
-    (ma-send! (canonical-actor did) (list :event :narrate arrive))))
+(define (approval-nonce-used? nonce)
+  (and (non-empty-string? nonce)
+       (map-has-key? approval-nonces nonce)))
 
-; The traveller presents the key this room issued for its own traversal.
-(define (handle-move-enter! msg ctx)
-  (let* ((did (msg-from msg))
-         (tid (ctx-text ctx "traverseId"))
-         (key (ctx-text ctx "key"))
-         (grant (map-ref move-grants did #f)))
-    (cond ((present-entry? did)
-           ; A repeat entry after a lost reply is a presence refresh, not a
-           ; new admission. The first-entry grant may already be consumed.
-           (let ((child (claim-ctx did)))
-             (if (map? child)
-                 (begin
-                   (ma-reply! msg (list :ok child))
-                   (send-fresh-child-ctx! did))
-                 (reply-error msg "committed presence is missing its child ctx"))))
-          ((and (map? grant) (equal? (ctx-text grant "traverseId") tid))
-           (set! move-grants (map-delete move-grants did))
-           (commit-move-entry! msg grant ctx))
-          ((and (global-key) (equal? key (global-key)))
-           (commit-did-entry! msg (list ctx)))
-          ((public?)
-           (commit-did-entry! msg (list ctx)))
+(define (remember-approval-nonce! nonce)
+  (if (non-empty-string? nonce)
+      (set! approval-nonces (map-set approval-nonces nonce #t))
+      #f))
+
+(define (room-url)
+  (canonical-actor (self)))
+
+(define (traversal-room-visible? ctx)
+  (if (map? ctx) (room-child-visible? ctx) #f))
+
+(define (sign-traversal-attestation! intent-bytes child now)
+  (let* ((house (traverse-house))
+         (base (make-map "location" (room-url)
+                         "checkedAt" now
+                         "child" child
+                         "intent" intent-bytes)))
+    (sign (if (non-empty-string? house)
+              (map-set base "house" house)
+              base))))
+
+(define (sign-traversal-commit! approval-bytes redirect-bytes child repeat? now)
+  (let* ((base (make-map "commit" "traverse"
+                         "approval" approval-bytes
+                         "ctx" child
+                         "committedAt" now))
+         (with-redirect (if (bytes? redirect-bytes)
+                            (map-set base "redirect" redirect-bytes)
+                            base))
+         (with-repeat (if repeat?
+                          (map-set with-redirect "repeat" #t)
+                          with-redirect)))
+    (sign with-repeat)))
+
+(define (sign-traversal-redirect! approval-bytes target now)
+  (sign (make-map "redirect" "traverse"
+                  "approval" approval-bytes
+                  "destination" target
+                  "checkedAt" now
+                  "expiresAt" (+ now 30))))
+
+; Source room: a present traveller asks to leave through a registered passage.
+(define (handle-traversal-intent! msg intent-bytes)
+  (let* ((intent (traverse-intent-statement intent-bytes))
+         (p (statement-payload intent))
+         (did (ctx-text p "did"))
+         (source (ctx-text p "source"))
+         (passage (ctx-text p "passage"))
+         (now (traversal-now msg))
+         (child (claim-ctx did))
+         (presence-rev (map-ref p "presenceRev" #f)))
+    (cond ((not (map? intent))
+           (reply-error msg "invalid traversal intent"))
+          ((not (equal? (statement-issuer intent) (msg-from msg)))
+           (reply-error msg "intent must be signed by the traveller"))
+          ((not (equal? did (msg-from msg)))
+           (reply-error msg "intent did must match the traveller"))
+          ((not (equal? source (room-url)))
+           (reply-error msg "intent source must be this room"))
+          ((not (registered-exit? passage))
+           (reply-error msg "passage is not a registered exit"))
+          ((not (traversal-fresh? (map-ref p "expiresAt" #f) now))
+           (reply-error msg "traversal intent has expired"))
+          ((not (map? child))
+           (reply-error msg "only a present traveller may traverse"))
+          ((and (number? presence-rev)
+                (not (equal? presence-rev (map-ref child "rev" #f))))
+           (reply-error msg "traversal intent is stale"))
           (else
-           (reply-error msg "invalid or missing entry key")))))
+           (begin
+             (ma-send! (canonical-actor passage)
+                       (list :traverse (sign-traversal-attestation! intent-bytes child now)))
+             (reply-ok-with msg "accepted"))))))
+
+; Source room: the passage has verified a destination commit and asks us to
+; remove the traveller. The approval carries the proof and the original intent.
+(define (handle-traversal-approval-leave! msg approval-bytes)
+  (let* ((approval (traverse-approval-statement approval-bytes))
+         (p (statement-payload approval))
+         (attestation-bytes (map-ref p "attestation" #f))
+         (user-bytes (map-ref p "user" #f))
+         (proof (if (bytes? attestation-bytes)
+                    (traverse-attestation-statement attestation-bytes)
+                    (traverse-user-ctx-statement user-bytes)))
+         (pp (statement-payload proof))
+         (intent-bytes (if (map? pp) (map-ref pp "intent" #f) #f))
+         (intent (if (bytes? intent-bytes)
+                     (traverse-intent-statement intent-bytes)
+                     #f))
+         (ip (statement-payload intent))
+         (did (ctx-text ip "did"))
+         (child (if (map? pp) (map-ref pp "child" #f) #f))
+         (now (traversal-now msg)))
+    (cond ((not (map? approval))
+           (reply-error msg "invalid traversal approval"))
+          ((not (equal? (statement-issuer approval) (msg-from msg)))
+           (reply-error msg "approval must be signed by the passage"))
+          ((not (registered-exit? (msg-from msg)))
+           (reply-error msg "only a registered passage may remove a traveller"))
+          ((not (traversal-fresh? (map-ref p "expiresAt" #f) now))
+           (reply-error msg "approval has expired"))
+          ((not (map? proof))
+           (reply-error msg "approval proof is invalid"))
+          ((not (map? intent))
+           (reply-error msg "approval intent is invalid"))
+          ((not (equal? (statement-issuer intent) did))
+           (reply-error msg "intent must be signed by the traveller"))
+          ((not (equal? (ctx-text ip "passage") (msg-from msg)))
+           (reply-error msg "intent passage does not match the sender"))
+          ((not (equal? (ctx-text ip "source") (room-url)))
+           (reply-error msg "intent source is not this room"))
+          ((not (same-actor? (ctx-text child "actor") did))
+           (reply-error msg "approval child does not belong to the traveller"))
+          ((bytes? attestation-bytes)
+           (let ((problem (attestation-proof-error proof ip)))
+             (if problem
+                 (reply-error msg problem)
+                 (remove-traversed-child! msg did))))
+          ((bytes? user-bytes)
+           (let ((problem (user-ctx-proof-error proof ip now)))
+             (if problem
+                 (reply-error msg problem)
+                 (remove-traversed-child! msg did))))
+          (else
+           (reply-error msg "approval carries no usable proof")))))
+
+(define (remove-traversed-child! msg did)
+  (let ((ctx (claim-ctx did)))
+    (forget-child! did)
+    (ma-save-state!)
+    (if (map? ctx) (broadcast-room-ctx!) #f)
+    (reply-ok msg)))
+
+; Destination room: a passage presents a traveller for entry.
+(define (traversal-admission-error msg)
+  (cond ((public?) #f)
+        ((registered-exit? (msg-from msg)) #f)
+        ((non-empty-string? (get-prop "redirect")) #f)
+        (else "this room is private; no admission rule accepts the passage")))
+
+(define (redirect-target)
+  (let ((target (get-prop "redirect")))
+    (if (and (non-empty-string? target) (is-did-url? target))
+        target
+        #f)))
+
+(define (traversal-room-enter! msg approval-bytes redirect-bytes)
+  (let* ((approval (traverse-approval-statement approval-bytes))
+         (p (statement-payload approval))
+         (destination (ctx-text p "destination"))
+         (attestation-bytes (map-ref p "attestation" #f))
+         (user-bytes (map-ref p "user" #f))
+         (proof (if (bytes? user-bytes)
+                    (traverse-user-ctx-statement user-bytes)
+                    (traverse-attestation-statement attestation-bytes)))
+         (pp (statement-payload proof))
+         (intent-bytes (if (map? pp) (map-ref pp "intent" #f) #f))
+         (intent (if (bytes? intent-bytes)
+                     (traverse-intent-statement intent-bytes)
+                     #f))
+         (ip (statement-payload intent))
+         (did (ctx-text ip "did"))
+         (now (traversal-now msg))
+         (nonce (ctx-text p "nonce"))
+         (redirect (if (bytes? redirect-bytes)
+                       (traverse-redirect-statement redirect-bytes)
+                       #f))
+         (rp (statement-payload redirect))
+         (existing (claim-ctx did))
+         (user-problem (if (bytes? user-bytes)
+                           (user-ctx-proof-error proof ip now)
+                           #f))
+         (attestation-problem (if (bytes? attestation-bytes)
+                                  (attestation-proof-error proof ip)
+                                  #f)))
+    (cond ((not (map? approval))
+           (reply-error msg "invalid traversal approval"))
+          ((not (equal? (statement-issuer approval) (msg-from msg)))
+           (reply-error msg "approval must be signed by the passage"))
+          ((not (traversal-fresh? (map-ref p "expiresAt" #f) now))
+           (reply-error msg "approval has expired"))
+          ((not (map? proof))
+           (reply-error msg "approval proof is invalid"))
+          ((not (map? intent))
+           (reply-error msg "approval intent is invalid"))
+          ((not (equal? (statement-issuer intent) did))
+           (reply-error msg "intent must be signed by the traveller"))
+          ((not (equal? (ctx-text ip "intent") "traverse"))
+           (reply-error msg "intent is not a traversal"))
+          ((not (equal? (ctx-text ip "passage") (msg-from msg)))
+           (reply-error msg "intent passage does not match the sender"))
+          ((not (traversal-fresh? (map-ref ip "expiresAt" #f) now))
+           (reply-error msg "intent has expired"))
+          ((not (same-actor? (ctx-text (map-ref pp "child" #f) "actor") did))
+           (reply-error msg "proof child does not belong to the traveller"))
+          (user-problem
+           (reply-error msg user-problem))
+          (attestation-problem
+           (reply-error msg attestation-problem))
+          ((and (bytes? redirect-bytes)
+                (not (map? redirect)))
+           (reply-error msg "redirect is invalid"))
+          ((and (map? redirect)
+                (or (not (equal? (statement-issuer redirect) destination))
+                    (not (equal? (map-ref rp "approval" #f) approval-bytes))
+                    (not (equal? (ctx-text rp "destination") (room-url)))
+                    (not (traversal-fresh? (map-ref rp "expiresAt" #f) now))))
+           (reply-error msg "redirect is not valid for this room"))
+          ((and (not (bytes? redirect-bytes))
+                (not (equal? destination (room-url))))
+           (reply-error msg "approval destination is not this room"))
+          ((and (not (map? existing))
+                (approval-nonce-used? nonce))
+           (reply-error msg "approval nonce has already been used"))
+          ((map? existing)
+           (let* ((commit (sign-traversal-commit! approval-bytes
+                                                   redirect-bytes
+                                                   existing
+                                                   #t
+                                                   now)))
+             (reply-ok-with msg commit)))
+          ((traversal-admission-error msg)
+           (let ((target (redirect-target)))
+             (if target
+                 (ma-reply! msg (list :redirect
+                                      (sign-traversal-redirect! approval-bytes target now)))
+                 (reply-error msg (traversal-admission-error msg)))))
+          (else
+           (let* ((child (traversal-child-ctx ip pp (if (bytes? user-bytes) pp #f)))
+                  (commit (sign-traversal-commit! approval-bytes
+                                                  redirect-bytes
+                                                  child
+                                                  #f
+                                                  now)))
+             (remember-child! child)
+             (remember-approval-nonce! nonce)
+             (ma-save-state!)
+             (reply-ok-with msg commit)
+             (report-house-ctx! child commit)
+             (broadcast-room-ctx!))))))
+
+; A room accepts passage narration only when the approval or its redirect
+; identifies this room and the embedded proof verifies.
+(define (traversal-approval-traveller approval-bytes)
+  (let* ((approval (traverse-approval-statement approval-bytes))
+         (p (statement-payload approval))
+         (attestation-bytes (map-ref p "attestation" #f))
+         (user-bytes (map-ref p "user" #f))
+         (proof (if (bytes? user-bytes)
+                    (traverse-user-ctx-statement user-bytes)
+                    (traverse-attestation-statement attestation-bytes)))
+         (pp (statement-payload proof))
+         (intent-bytes (if (map? pp) (map-ref pp "intent" #f) #f))
+         (intent (if (bytes? intent-bytes)
+                     (traverse-intent-statement intent-bytes)
+                     #f)))
+    (ctx-text (statement-payload intent) "did")))
+
+(define (traversal-narration-authorised? approval-bytes redirect-bytes msg)
+  (let* ((approval (traverse-approval-statement approval-bytes))
+         (p (statement-payload approval))
+         (attestation-bytes (map-ref p "attestation" #f))
+         (user-bytes (map-ref p "user" #f))
+         (proof (if (bytes? user-bytes)
+                    (traverse-user-ctx-statement user-bytes)
+                    (traverse-attestation-statement attestation-bytes)))
+         (pp (statement-payload proof))
+         (redirect (if (bytes? redirect-bytes)
+                       (traverse-redirect-statement redirect-bytes)
+                       #f))
+         (rp (statement-payload redirect)))
+    (and (map? approval)
+         (equal? (statement-issuer approval) (msg-from msg))
+         (or (equal? (ctx-text p "destination") (room-url))
+             (equal? (ctx-text pp "location") (room-url))
+             (and (map? redirect)
+                  (equal? (ctx-text rp "destination") (room-url))))
+         (map? proof))))
+
 
 ; Actor entries must carry their own ctx; room only admits or refuses it.
 (define (handle-enter-ctx! msg ctx)
@@ -822,6 +1024,16 @@
     (set-exits! (map-delete (exits-map) name))
     (broadcast-room-ctx!)))
 
+; Tell a passage that this room now names it, or no longer names it. The
+; passage accepts the notice only from the room itself.
+(define (notify-passage-endpoint! passage action)
+  (if (is-did-url? passage)
+      (ma-send! (canonical-actor passage)
+                (if (equal? action "remove")
+                    (list :endpoint (room-url) "remove")
+                    (list :endpoint (room-url))))
+      #f))
+
 ; Drop every local name pointing at this exit (used when the exit ends or is
 ; detached from one side).
 (define (drop-exit-ref! exit-did)
@@ -848,72 +1060,6 @@
     (if (null? directions)
         #f
         (list-ref-at directions (random (list-length directions))))))
-
-; A move ctx arriving here is either a walk request from a present traveller
-; (no live traversal yet) or the passage relaying the destination's answer
-; (a live traversal, and this room is its `entrance`).
-(define (handle-walk-request! ctx msg)
-  (let* ((did (msg-from msg))
-         (tid (ctx-text ctx "traverseId"))
-         (key (ctx-text ctx "key"))
-         (named (ctx-text ctx "direction"))
-         (direction (if (non-empty-string? named) named (random-exit-direction)))
-         (passage (if (non-empty-string? direction) (exit-target direction) #f)))
-    (cond ((not (and (non-empty-string? tid) passage))
-           (reply-error msg "move requires a direction, a traverseId and a known passage"))
-          ((not (member-entry? did (occupants)))
-           (reply-error msg "only a present traveller may walk a passage"))
-          (else
-           (set! move-owners (map-set move-owners tid did))
-           (ma-send! (canonical-actor passage)
-                     (list :move (make-map
-                                   "did" did
-                                   "traverseId" tid
-                                   "key" key
-                                   "name" (speaker-name did)
-                                   "nick" (speaker-name did)
-                                   "entrance" (canonical-actor (self)))))
-           (reply-ok msg)))))
-
-(define (handle-move-result! ctx tid did msg)
-  (let* ((child (claim-ctx did))
-         (deny (ctx-text ctx "deny"))
-         (dest (ctx-text ctx "exit"))
-         (key (ctx-text ctx "key"))
-         (nogo (ctx-text ctx "nogo"))
-         (dest-valid? (and (non-empty-string? dest)
-                           (is-did-url? dest))))
-    (set! move-owners (map-delete move-owners tid))
-    (cond
-      ((non-empty-string? deny)
-       (if (map? child)
-           (broadcast-term (list :nogo (map-set child "narrate"
-                                                (if (non-empty-string? nogo) nogo deny))))
-           #f)
-       (ma-send! (canonical-actor did)
-                 (list :move (make-map "traverseId" tid "deny" deny)))
-       (reply-ok msg))
-      ((not dest-valid?)
-       ; Never hand a traveller to a malformed destination: the source room is
-       ; the last gate before presence moves. A passage may legitimately
-       ; connect rooms on different runtimes; only a redirect proposed by the
-       ; destination itself is runtime-bound (see passage.ma).
-       (ma-send! (canonical-actor did)
-                 (list :move (make-map "traverseId" tid "deny" "invalid move answer")))
-       (reply-ok msg))
-      (else
-       (if (map? child)
-           (begin
-             (forget-child! did)
-             (ma-save-state!)
-             (if (room-child-visible? child)
-                 (broadcast-term (list :leave child))
-                 #f)
-             (broadcast-room-ctx!))
-           #f)
-       (ma-send! (canonical-actor did)
-                 (list :move (make-map "traverseId" tid "exit" dest "key" key)))
-       (reply-ok msg)))))
 
 (define (exits-text)
   (let ((directions (exit-directions)))
@@ -969,7 +1115,6 @@
     "  look <exit>       inspect an exit\n"
     "  :leave            stop being shown here until you return\n"
     "  :remove <who>     owner removes an occupant by unique nick or DID\n"
-    "  :move             move through one available exit\n"
     "  :claim            claim this room if it is unowned\n"
     "  :owner [did]      show or transfer ownership\n"
     "  :dig <dir> [to name] [back dir] [with code] create a two-ended exit\n"
@@ -1110,52 +1255,45 @@
                #f))))
         (else #f)))
 
-(define (leave-candidate args msg)
-  (if (null? args) (canonical-actor (msg-from msg)) #f))
-
   ; Leave is idempotent: absent occupants still receive an ok.
 (define (handle-leave! msg args)
   (cond
-    ((and (not (null? args)) (map? (car args))
-          (non-empty-string? (ctx-text (car args) "did")))
-     (handle-relayed-leave! msg (car args)))
+    ((null? args)
+     (remove-self! msg))
+    ((and (pair? args) (bytes? (car args)))
+     (cond ((map? (traverse-intent-statement (car args)))
+            (handle-traversal-intent! msg (car args)))
+           ((map? (traverse-approval-statement (car args)))
+            (handle-traversal-approval-leave! msg (car args)))
+           (else
+            (reply-error msg "invalid traversal statement"))))
+    ((and (pair? args) (string? (car args)))
+     (handle-house-leave! msg (car args)))
     (else
-     (let ((actor (leave-candidate args msg)))
-       (if actor
-           (let ((ctx (claim-ctx actor)))
-             (forget-child! actor)
-             (ma-save-state!)
-             (if (and (map? ctx) (room-child-visible? ctx))
-                 (broadcast-term (list :leave ctx))
-                 #f)
-             (reply-ok msg))
-           (reply-error msg "usage: :leave"))))))
+     (reply-error msg "usage: :leave"))))
 
-; A local exit relays a departure it authorised: it removes the traveller and
-; narrates the exit's leave messages. Only a child exit we own may do this.
-(define (handle-relayed-leave! msg lctx)
-  (let* ((did (ctx-text lctx "did"))
-         (relay (msg-from msg))
-         (ctx (claim-ctx did)))
-    (if (not (registered-exit? relay))
-        (reply-error msg "only a local exit may relay a departure")
-        (let ((nick (let ((n (if (map? ctx) (ctx-text ctx "nick") #f)))
-                      (if (non-empty-string? n) n did))))
-          (forget-child! did)
-          (ma-save-state!)
-          (if (and (map? ctx) (room-child-visible? ctx))
-              (begin
-                (broadcast-term-except did
-                  (list :leave (map-set ctx "narrate"
-                    (let ((t (ctx-text lctx "oleave_msg")))
-                      (if (non-empty-string? t) t (string-append nick " leaves."))))))
-                (ma-send! (canonical-actor did)
-                  (list :event :narrate
-                    (let ((t (ctx-text lctx "leave_msg")))
-                      (if (non-empty-string? t) t "You leave.")))))
-              #f)
-          (broadcast-room-ctx!)
-          (reply-ok msg)))))
+(define (remove-self! msg)
+  (let ((actor (canonical-actor (msg-from msg)))
+        (ctx (claim-ctx (msg-from msg))))
+    (forget-child! actor)
+    (ma-save-state!)
+    (if (and (map? ctx) (room-child-visible? ctx))
+        (broadcast-term (list :leave ctx))
+        #f)
+    (reply-ok msg)))
+
+; Only the room's exact house may remove another DID.
+(define (handle-house-leave! msg did)
+  (let ((house (traverse-house)))
+    (cond ((not (and (non-empty-string? house)
+                     (equal? (msg-from msg) house)))
+           (reply-error msg "only house may remove another DID"))
+          (else
+           (let ((ctx (claim-ctx did)))
+             (forget-child! did)
+             (ma-save-state!)
+             (if (map? ctx) (broadcast-room-ctx!) #f)
+             (reply-ok msg))))))
 
   ; Owner removal accepts exact actor refs or a unique visible child label.
 (define (remove-candidate token)
@@ -1286,8 +1424,7 @@
 (define (exit-init direction src dst lock-key)
   (string-append
     (if (owner) (string-append "(set-init-prop! \"owner\" \"" (owner) "\")\n") "")
-    "(set-init-prop! \"entrance\" \"" (canonical-actor src) "\")\n"
-    "(set-init-prop! \"exit\" \"" (canonical-actor dst) "\")\n"
+    "(set-init-prop! \"endpoints\" (list \"" (canonical-actor src) "\" \"" (canonical-actor dst) "\"))\n"
     (if (non-empty-string? lock-key)
         (string-append "(set-init-prop! \"lock-secret\" \"" lock-key "\")\n")
         "")
@@ -1391,7 +1528,9 @@
               (begin
                 (let ((exit (create-exit! direction target-room lock-key)))
                   (register-exit! direction exit)
-                  (ma-send! (canonical-actor target-room) (list :exit back exit)))
+                  (ma-send! (canonical-actor target-room)
+                            (list :exit (sign-exit-request! back exit target-room
+                                                            (traversal-now msg)))))
                 (clear-pending-new-room! direction)
                 (ma-save-state!)
                 (let ((ctx (claim-ctx did)))
@@ -1557,15 +1696,54 @@
 ; and that local name is purely cosmetic. `dig` mirrors a new passage into the
 ; destination room with this verb, so a non-owner may link a public room to a new
 ; passage without owning it.
+(define (sign-exit-request! name passage destination now)
+  (sign (make-map "exit" "passage"
+                  "name" name
+                  "passage" (canonical-actor passage)
+                  "destination" (canonical-actor destination)
+                  "requestedAt" now
+                  "expiresAt" (+ now 30))))
+
+(define (exit-request-valid? msg request)
+  (let* ((statement (signed-statement request))
+         (p (statement-payload statement)))
+    (and (map? statement)
+         (equal? (ctx-text p "exit") "passage")
+         (equal? (statement-issuer statement) (msg-from msg))
+         (equal? (ctx-text p "destination") (room-url))
+         (non-empty-string? (ctx-text p "name"))
+         (is-did-url? (ctx-text p "passage"))
+         (traversal-fresh? (map-ref p "expiresAt" #f) (traversal-now msg)))))
+
+(define (accept-exit-registration! name passage)
+  (register-exit! name passage)
+  (ma-send! (canonical-actor passage) (list :endpoint (room-url)))
+  #t)
+
 (set-rpc-method! :exit
   (lambda (args msg)
-    (let ((name (if (null? args) #f (car args)))
-          (exit-did (if (or (null? args) (null? (cdr args))) #f (cadr args))))
-      (cond ((not (and (non-empty-string? name) (is-did-url? exit-did)))
-             (reply-error msg "usage: :exit <name> <exit-did-url>"))
-            (else
-             (register-exit! name exit-did)
-             (reply-ok msg))))))
+    (cond
+      ((and (pair? args) (bytes? (car args)))
+       (let* ((request (car args))
+              (statement (signed-statement request))
+              (p (statement-payload statement)))
+         (cond ((not (exit-request-valid? msg request))
+                (reply-error msg "invalid exit request"))
+               ((and (owned?) (not (owner-message? msg)))
+                (reply-error msg "only the owner may register an exit"))
+               (else
+                (accept-exit-registration! (ctx-text p "name")
+                                           (ctx-text p "passage"))
+                (reply-ok msg)))))
+      ((and (pair? args) (non-empty-string? (car args)))
+       (let ((exit-did (if (pair? (cdr args)) (car (cdr args)) #f)))
+         (if (and (is-did-url? exit-did) (owner-message? msg))
+             (begin
+               (accept-exit-registration! (car args) exit-did)
+               (reply-ok msg))
+             (reply-error msg "only the owner may register an exit"))))
+      (else
+       (reply-error msg "usage: :exit <name> <passage-did-url>")))))
 
 (set-cmd-method! :help
   (lambda (args msg)
@@ -1603,15 +1781,30 @@
 ; doorway"); occupants still use :say and :emote for themselves.
 (set-cmd-method! :narrate
   (lambda (args msg)
-    (let ((text (join-words args)))
-      (cond ((not (narrate-authorised? msg))
-             (reply-error msg "not authorised to narrate here"))
-            ((non-empty-string? text)
+    (let* ((passage-form (and (pair? args)
+                              (pair? (cdr args))
+                              (bytes? (car (cdr args)))))
+           (text (if passage-form (car args) (join-words args)))
+           (approval (if passage-form (car (cdr args)) #f))
+           (redirect (if (and passage-form (pair? (cdr (cdr args))))
+                         (car (cdr (cdr args)))
+                         #f)))
+      (cond ((not (non-empty-string? text))
+             (reply-error msg "usage: :narrate <text> [approval] [redirect]"))
+            (passage-form
+             (if (not (traversal-narration-authorised? approval redirect msg))
+                 (reply-error msg "not authorised to narrate here")
+                 (let ((traveller (traversal-approval-traveller approval)))
+                   (if (non-empty-string? traveller)
+                       (broadcast-term-except traveller (list :narrate text))
+                       (broadcast-term (list :narrate text)))
+                   (reply-ok msg))))
+            ((narrate-authorised? msg)
              (begin
                (broadcast-term (list :narrate text))
                (reply-ok msg)))
             (else
-             (reply-error msg "usage: :narrate <text>"))))))
+             (reply-error msg "not authorised to narrate here"))))))
 
 ; Targeted narration: the same subject-less event, delivered to one child only.
 (set-cmd-method! :narrate-to
@@ -1694,6 +1887,7 @@
           (else
            (begin
              (register-exit! name exit-did)
+             (notify-passage-endpoint! exit-did "add")
              (reply-ok-with msg (string-append "Exit " name " -> " (canonical-actor exit-did))))))))
 
 (define (handle-dig-build! did args msg)
@@ -1714,7 +1908,9 @@
            (let* ((lock-key (generate-lock-key))
                   (exit (create-exit! direction existing-room lock-key)))
              (register-exit! direction exit)
-             (ma-send! (canonical-actor existing-room) (list :exit back exit))
+             (ma-send! (canonical-actor existing-room)
+                       (list :exit (sign-exit-request! back exit existing-room
+                                                       (traversal-now msg))))
              (let ((ctx (claim-ctx did)))
                (if (map? ctx) (broadcast-term (list :dig ctx direction)) #f))
              (reply-to-sender msg (string-append "Dug " direction " to " existing-room " with key " lock-key))
@@ -1733,26 +1929,76 @@
                   (handle-dig-rebind! args msg)
                   (handle-dig-build! did args msg)))))))))
 
+(define (exit-names-for passage)
+  (let loop ((entries (map->alist (exits-map))) (acc '()))
+    (cond ((null? entries) (reverse acc))
+          ((same-actor? (cdr (car entries)) passage)
+           (loop (cdr entries) (cons (car (car entries)) acc)))
+          (else (loop (cdr entries) acc)))))
+
+(define (sign-fill-request! passage now)
+  (sign (make-map "fill" "passage"
+                  "passage" (canonical-actor passage)
+                  "requestedAt" now
+                  "expiresAt" (+ now 30))))
+
+(define (fill-broadcast-valid? msg broadcast)
+  (let* ((statement (signed-statement broadcast))
+         (p (statement-payload statement))
+         (request (if (map? p) (map-ref p "request" #f) #f))
+         (req (if (bytes? request) (signed-statement request) #f))
+         (rp (statement-payload req)))
+    (and (map? statement)
+         (equal? (ctx-text p "fill") "passage")
+         (bytes? request)
+         (map? req)
+         (equal? (ctx-text rp "fill") "passage")
+         (equal? (ctx-text rp "passage") (ctx-text p "passage"))
+         (equal? (statement-issuer req) (msg-from msg)))))
+
+(define (handle-fill-broadcast! msg broadcast)
+  (let* ((statement (signed-statement broadcast))
+         (p (statement-payload statement))
+         (passage (ctx-text p "passage")))
+    (if (not (fill-broadcast-valid? msg broadcast))
+        (reply-error msg "invalid fill broadcast")
+        (let loop ((names (exit-names-for passage)))
+          (if (null? names)
+              #f
+              (begin
+                (unregister-exit! (car names))
+                (loop (cdr names)))))
+        (notify-passage-endpoint! passage "remove")
+        #f)))
+
+(define (handle-local-fill! msg direction)
+  (let* ((did (owner))
+         (exit (exit-target direction)))
+    (if (not exit)
+        (reply-error msg (string-append "No exit " direction "."))
+        (begin
+          (ma-send! (canonical-actor exit)
+                    (list :fill (sign-fill-request! exit (traversal-now msg))))
+          (unregister-exit! direction)
+          (notify-passage-endpoint! exit "remove")
+          (let ((ctx (claim-ctx did)))
+            (if (map? ctx) (broadcast-term (list :fill ctx direction)) #f))
+          (reply-ok msg)))))
+
 (set-cmd-method! :fill
   (lambda (args msg)
-    (let* ((did (owner))
-           (fill-args args))
-      (if (null? fill-args)
-          (reply-error msg "Usage: fill <direction>")
-          (require-valid-owner did msg
-            (lambda ()
-              (require-owner msg
-                (lambda ()
-                  (let* ((direction (car fill-args))
-                         (exit (exit-target direction)))
-                    (if exit
-                        (begin
-                          (ma-send! (canonical-actor exit) (list :fill))
-                          (unregister-exit! direction)
-                          (let ((ctx (claim-ctx did)))
-                            (if (map? ctx) (broadcast-term (list :fill ctx direction)) #f))
-                          (reply-ok msg))
-                        (reply-error msg (string-append "No exit " direction "."))))))))))))
+    (let ((arg (if (null? args) #f (car args))))
+      (cond ((bytes? arg)
+             (handle-fill-broadcast! msg arg))
+            ((not (non-empty-string? arg))
+             (reply-error msg "Usage: fill <direction>"))
+            (else
+             (let ((did (owner)))
+               (require-valid-owner did msg
+                 (lambda ()
+                   (require-owner msg
+                     (lambda ()
+                       (handle-local-fill! msg arg)))))))))))
 
 (set-meta-method! :child
   (lambda (args msg)
@@ -1790,12 +2036,18 @@
 
 (set-cmd-method! :enter
   (lambda (args msg)
-    (let ((ctx (if (null? args) #f (car args))))
-      (cond ((and (map? ctx) (non-empty-string? (ctx-text ctx "traverseId"))
-                  (not (self-entry? ctx msg)))
-             (handle-delegated-enter! msg ctx))
-            ((and (map? ctx) (non-empty-string? (ctx-text ctx "traverseId")))
-             (handle-move-enter! msg ctx))
+    (let ((first (if (null? args) #f (car args)))
+          (second (if (and (pair? args) (pair? (cdr args)))
+                      (car (cdr args))
+                      #f)))
+      (cond ((bytes? first)
+             (traversal-room-enter! msg first
+                                    (if (bytes? second) second #f)))
+            ((and (pair? args)
+                  (map? first)
+                  (non-empty-string? (global-key))
+                  (equal? (ctx-text first "key") (global-key)))
+             (commit-did-entry! msg args))
             ((enter-ctx-args? args)
              (if (self-entry? (car args) msg)
                  (handle-enter-ctx! msg (car args))
@@ -1806,23 +2058,6 @@
              (commit-did-entry! msg args))
             (else
              (reply-error msg "this room is not public; a key is required"))))))
-
-(set-cmd-method! :move
-  (lambda (args msg)
-    (let* ((ctx (if (null? args) #f (car args)))
-           (tid (if (map? ctx) (ctx-text ctx "traverseId") #f))
-           (owner (if (non-empty-string? tid) (map-ref move-owners tid #f) #f)))
-      (cond ((not (map? ctx))
-             (reply-error msg "move requires a move ctx"))
-            ((and (same-actor? (ctx-text ctx "exit") (self))
-                  (not (same-actor? (msg-from msg) (self))))
-             (handle-delegated-enter! msg ctx))
-            ((and owner (same-actor? (ctx-text ctx "entrance") (self)))
-             (if (registered-exit? (msg-from msg))
-                 (handle-move-result! ctx tid owner msg)
-                 (reply-error msg "only a registered exit may report a move result")))
-            (else
-             (handle-walk-request! ctx msg))))))
 
 ; Forge is a room gate: the forger must be present, and the room's occupancy
 ; limit applies. node.ma owns the handler; this kind overrides its admission.

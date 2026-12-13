@@ -46,9 +46,7 @@
   (lambda (args msg)
     (reply-ok-with msg (string-append (name) "\n" (description)))))
 
-(set-rpc-method! :where?
-  (lambda (args msg)
-    (reply-ok-with msg (if (equal? (node-parent) "") "(none)" (node-parent)))))
+(set-rpc-method! :where? handle-node-where?)
 
 (set-internal-rpc-method! :report-parent handle-node-report-parent!)
 

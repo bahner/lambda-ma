@@ -70,8 +70,10 @@
   (if (non-empty-string? nick) nick (default-nick)))
 
 (define (ctx-text ctx key)
-  (let ((value (map-ref ctx key #f)))
-    (if (string? value) value #f)))
+  (if (map? ctx)
+      (let ((value (map-ref ctx key #f)))
+        (if (string? value) value #f))
+      #f))
 
 (define (ctx-optional-text-valid? ctx key)
   (let ((value (map-ref ctx key #f)))

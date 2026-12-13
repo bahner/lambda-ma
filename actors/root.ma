@@ -10,7 +10,8 @@
 (define (root-orphanable-ctx? ctx)
   (or (equal? (ctx-text ctx "kind") "thing")
       (equal? (ctx-text ctx "kind") "agent")
-      (equal? (ctx-text ctx "kind") "container")))
+      (equal? (ctx-text ctx "kind") "container")
+      (equal? (ctx-text ctx "kind") "trigger")))
 
 (define (root-orphan-repair-ctx actor)
   (make-map
@@ -46,17 +47,35 @@
                (map-set (root-subscribers) (canonical-actor actor) #t))
     (ma-save-state!)))
 
-(define (runtime-ctx)
-  (let ((root-url (local-self))
-        (scheduler-ref (root-service-ref "scheduler")))
+(define (runtime-ctx-base)
+  (let ((root-url (root-service-ref "root"))
+        (entrance (root-service-ref "start"))
+        (scheduler (root-service-ref "scheduler")))
     (if (and (is-did-url? root-url)
-             (is-did-url? scheduler-ref))
-        (make-map
-          "runtime" (runtime)
-          "root" root-url
-          "scheduler" scheduler-ref
-          "rev" 1)
+             (is-did-url? entrance)
+             (or (not scheduler) (is-did-url? scheduler)))
+        (let ((base (make-map "runtime" (runtime)
+                              "root" root-url
+                              "entrance" entrance)))
+          (if scheduler (map-set base "scheduler" scheduler) base))
         #f)))
+
+; The revision changes only when the published ctx changes. A consumer that
+; already holds this ctx can accept a repeated announcement unchanged.
+(define (runtime-ctx)
+  (let ((base (runtime-ctx-base)))
+    (if (not base)
+        #f
+        (let ((last (get-prop "runtime-ctx-base"))
+              (rev (let ((value (get-prop "runtime-ctx-rev")))
+                     (if (number? value) value 0))))
+          (if (equal? last base)
+              (map-set base "rev" rev)
+              (let ((next (+ 1 rev)))
+                (set-prop! "runtime-ctx-rev" next)
+                (set-prop! "runtime-ctx-base" base)
+                (ma-save-state!)
+                (map-set base "rev" next)))))))
 
 (set-rpc-method! :ctx?
   (lambda (args msg)

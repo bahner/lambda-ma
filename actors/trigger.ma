@@ -703,6 +703,8 @@
             (else
              (reply-ok-with msg (counter-value did name)))))))
 
+(set-rpc-method! :where? handle-node-where?)
+
 (set-rpc-method! :counters?
   (lambda (args msg)
     (if (counter-query-authorised? msg)

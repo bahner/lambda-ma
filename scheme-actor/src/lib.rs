@@ -33,6 +33,29 @@ use value::{EvalResult, Value};
 pub fn new_root_env() -> Rc<Env> {
     let env = Env::new_root();
     builtins::install(&env);
+    #[cfg(test)]
+    eval_all(
+        r#"
+        ; Native tests have no Wasm host. This mock keeps the COSE shape so
+        ; traversal code can be exercised without a runtime signer.
+        (define mock-signer #f)
+        (define (sign value)
+          (cbor-encode (make-map "mock-issuer"
+                                 (if mock-signer mock-signer
+                                     (ma-get-config-key "self"))
+                                 "mock-data" value)))
+        (define (verify signed)
+          (let ((outer (cbor-decode signed)))
+            (if (and (map? outer)
+                     (map-has-key? outer "mock-issuer")
+                     (map-has-key? outer "mock-data"))
+                (make-map "issuer" (map-ref outer "mock-issuer")
+                          "data" (cbor-encode (map-ref outer "mock-data")))
+                #f)))
+        "#,
+        &env,
+    )
+    .unwrap();
     env
 }
 
@@ -276,7 +299,7 @@ mod tests {
         eval_all(include_str!("../node.ma"), &env).unwrap();
         eval_all(include_str!("../../actors/passage.ma"), &env).unwrap();
         eval_all(
-            "(define (ma-send! target term) #f) (define (ma-end) (set-prop! \"ended\" \"yes\"))",
+            "(define (ma-send! target term) #f) (define (ma-reply! msg term) #f) (define (ma-save-state!) #f) (define (ma-end) (set-prop! \"ended\" \"yes\"))",
             &env,
         )
         .unwrap();
@@ -695,31 +718,6 @@ mod tests {
         eval_all("(on-message refresh_msg)", &env).unwrap();
 
         assert_eq!(eval_str("(node-here)", &env), "did:ma:runtime#room");
-    }
-
-    #[test]
-    fn denied_travel_restores_here_to_the_committed_room() {
-        let env = agent_env();
-        let mut config = std::collections::HashMap::new();
-        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
-        config.insert("kind".to_string(), "/ma/scheme/agent/0.0.1".to_string());
-        crate::state::set_config(config);
-
-        eval_all(
-            r#"
-            (set-prop! "parent" "did:ma:runtime#room")
-            (set-prop! "parent-ctx" (make-map "actor" "did:ma:runtime#room" "kind" "room" "protocol" "/ma/room/0.0.1"))
-            (set-prop! "here" "did:ma:guest#concourse")
-            (set! travel-id "t1")
-            (complete-travel! (make-map "traverseId" "t1" "deny" "The exit did not answer."))
-            "#,
-            &env,
-        )
-        .unwrap();
-
-        assert_eq!(eval_str("(node-here)", &env), "did:ma:runtime#room");
-        assert!(!eval_bool("(travel-pending?)", &env));
     }
 
     #[test]
@@ -1353,7 +1351,6 @@ mod tests {
             Value::list(vec![
                 Value::symbol(":ok"),
                 Value::list(vec![
-                    Value::symbol(":move"),
                     Value::symbol(":wander"),
                     Value::symbol(":claim"),
                     Value::symbol(":take"),
@@ -1411,7 +1408,6 @@ mod tests {
             Value::list(vec![
                 Value::symbol(":ok"),
                 Value::list(vec![
-                    Value::symbol(":move"),
                     Value::symbol(":wander"),
                     Value::symbol(":claim"),
                     Value::symbol(":take"),
@@ -1436,7 +1432,6 @@ mod tests {
             Value::list(vec![
                 Value::symbol(":ok"),
                 Value::list(vec![
-                    Value::symbol(":move"),
                     Value::symbol(":wander"),
                     Value::symbol(":claim"),
                     Value::symbol(":take"),
@@ -2832,7 +2827,7 @@ mod tests {
             eval_all("(get-prop \"reply-term:1\")", &exit).unwrap(),
             Value::list(vec![
                 Value::symbol(":ok"),
-                Value::list(vec![Value::symbol(":move")]),
+                Value::list(vec![Value::symbol(":traverse"), Value::symbol(":fill")]),
             ])
         );
     }
@@ -2876,7 +2871,7 @@ mod tests {
             &env,
         ));
         assert!(eval_bool(
-            "(method-member? :move (car (cdr (get-prop \"reply-term:1\"))))",
+            "(not (method-member? :move (car (cdr (get-prop \"reply-term:1\")))))",
             &env,
         ));
         assert!(eval_bool(
@@ -3220,9 +3215,13 @@ mod tests {
     }
 
     #[test]
-    fn agent_wander_sends_a_move_ctx_to_its_room() {
+    fn agent_wander_sends_a_signed_leave_intent_to_its_room() {
         let env = agent_env();
         install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
+        crate::state::set_config(config);
         env.define(
             Rc::from("msg"),
             Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
@@ -3240,19 +3239,16 @@ mod tests {
             "did:ma:runtime#concourse"
         );
         assert!(eval_bool(
-            "(equal? (car (get-prop \"sent-term:1\")) :move)",
+            "(equal? (car (get-prop \"sent-term:1\")) :leave)",
             &env
         ));
-        assert_eq!(
-            eval_str(
-                "(ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"traverseId\")",
-                &env
-            ),
-            "42"
-        );
-        // With no direction the room chooses an available exit.
         assert!(eval_bool(
-            "(not (map-has-key? (car (cdr (get-prop \"sent-term:1\"))) \"direction\"))",
+            "(let ((s (signed-statement (car (cdr (get-prop \"sent-term:1\"))))))
+               (and (map? s)
+                    (equal? (ctx-text (statement-payload s) \"did\") \"did:ma:runtime#duckie\")
+                    (equal? (ctx-text (statement-payload s) \"source\") \"did:ma:runtime#concourse\")
+                    (equal? (ctx-text (statement-payload s) \"passage\") \"did:ma:runtime#north-exit\")
+                    (equal? (ctx-text (statement-payload s) \"traverseId\") \"42-42\")))",
             &env
         ));
         assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 1);
@@ -3266,6 +3262,10 @@ mod tests {
     fn agent_wander_forwards_a_named_direction() {
         let env = agent_env();
         install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
+        crate::state::set_config(config);
         env.define(
             Rc::from("msg"),
             Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
@@ -3277,13 +3277,11 @@ mod tests {
 
         eval_all("((find-method :wander) (list \"north\") msg)", &env).unwrap();
 
-        assert_eq!(
-            eval_str(
-                "(ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"direction\")",
-                &env
-            ),
-            "north"
-        );
+        assert!(eval_bool(
+            "(let ((s (signed-statement (car (cdr (get-prop \"sent-term:1\"))))))
+               (equal? (ctx-text (statement-payload s) \"passage\") \"did:ma:runtime#north-exit\"))",
+            &env
+        ));
     }
 
     #[test]
@@ -3367,283 +3365,6 @@ mod tests {
                 Value::str("movement already pending")
             ])
         );
-    }
-
-    #[test]
-    fn agent_wander_result_enters_the_destination_with_the_key() {
-        let env = agent_env();
-        install_send_reply_recorders(&env);
-        env.define(
-            Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
-        );
-        env.define(
-            Rc::from("room-msg"),
-            Value::Msg(sample_msg(
-                "did:ma:runtime#concourse",
-                "did:ma:runtime#duckie",
-            )),
-        );
-        agent_in_room(
-            &env,
-            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
-        );
-
-        eval_all(
-            r#"
-            ((find-method :wander) '() msg)
-            ((find-method :move)
-             (list (make-map "traverseId" "42"
-                             "exit" "did:ma:runtime#garden"
-                             "key" "k-7"))
-             room-msg)
-            "#,
-            &env,
-        )
-        .unwrap();
-
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
-        assert_eq!(
-            eval_str("(get-prop \"sent-target:2\")", &env),
-            "did:ma:runtime#garden"
-        );
-        assert!(eval_bool(
-            "(equal? (car (get-prop \"sent-term:2\")) :enter)",
-            &env
-        ));
-        assert!(eval_bool(
-            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"traverseId\") \"42\")",
-            &env
-        ));
-        assert!(eval_bool(
-            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"key\") \"k-7\")",
-            &env
-        ));
-        assert!(eval_bool(
-            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:2\"))) \"parent\") \"did:ma:runtime#garden\")",
-            &env
-        ));
-        // The room's result is a plain message, not a caller request.
-        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 1);
-
-        // Completion left the destination pending; a second walk waits for
-        // the :child commit and is refused without sending anything.
-        eval_all("((find-method :wander) '() msg)", &env).unwrap();
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
-        assert_eq!(
-            eval_all("(get-prop \"reply-term:2\")", &env).unwrap(),
-            Value::list(vec![
-                Value::symbol(":error"),
-                Value::str("movement already pending")
-            ])
-        );
-    }
-
-    #[test]
-    fn agent_wander_commits_the_destination_as_parent() {
-        let env = agent_env();
-        install_send_reply_recorders(&env);
-        let mut config = std::collections::HashMap::new();
-        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
-        crate::state::set_config(config);
-        env.define(
-            Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
-        );
-        env.define(
-            Rc::from("room-msg"),
-            Value::Msg(sample_msg(
-                "did:ma:runtime#concourse",
-                "did:ma:runtime#duckie",
-            )),
-        );
-        env.define(
-            Rc::from("garden-msg"),
-            Value::Msg(sample_msg("did:ma:runtime#garden", "did:ma:runtime#duckie")),
-        );
-        agent_in_room(
-            &env,
-            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
-        );
-
-        eval_all(
-            r#"
-            ((find-method :wander) '() msg)
-            ((find-method :move)
-             (list (make-map "traverseId" "42"
-                             "exit" "did:ma:runtime#garden"
-                             "key" "k-7"))
-             room-msg)
-            "#,
-            &env,
-        )
-        .unwrap();
-
-        // The destination is pending until it confirms with :child, and the
-        // agent is in the entering state: no second walk may start.
-        assert_eq!(
-            eval_str("(node-pending-parent)", &env),
-            "did:ma:runtime#garden"
-        );
-        assert!(eval_bool("entering?", &env));
-        eval_all("((find-method :wander) '() msg)", &env).unwrap();
-        assert_eq!(
-            eval_all("(get-prop \"reply-term:2\")", &env).unwrap(),
-            Value::list(vec![
-                Value::symbol(":error"),
-                Value::str("movement already pending")
-            ])
-        );
-
-        // Any inbound traffic during the enter window repairs toward the
-        // pending destination, never toward the room just left. This is the
-        // scheduled-quack window that used to resurrect the agent.
-        env.define(
-            Rc::from("tick"),
-            Value::Msg(sample_term_msg(
-                "did:ma:runtime#scheduler",
-                "did:ma:runtime#duckie",
-                Value::symbol(":tick"),
-            )),
-        );
-        eval_all("(on-message tick)", &env).unwrap();
-        assert_eq!(
-            eval_str("(get-prop \"sent-target:3\")", &env),
-            "did:ma:runtime#garden"
-        );
-        assert_eq!(
-            eval_all("(car (get-prop \"sent-term:3\"))", &env).unwrap(),
-            Value::symbol(":parent")
-        );
-
-        eval_all("((find-method :phone-home) '() msg)", &env).unwrap();
-        assert_eq!(
-            eval_str("(get-prop \"sent-target:4\")", &env),
-            "did:ma:runtime#garden"
-        );
-        assert_eq!(
-            eval_all("(car (get-prop \"sent-term:4\"))", &env).unwrap(),
-            Value::symbol(":parent")
-        );
-
-        // A roll-call from the room we left must not resurrect us there.
-        let sent = eval_int("(get-prop \"sent-count\")", &env);
-        let replies = eval_int("(get-prop \"reply-count\")", &env);
-        eval_all("((find-method :roll-call-child) '() room-msg)", &env).unwrap();
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), sent);
-        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), replies);
-
-        eval_all(
-            r#"
-            ((find-method :child)
-             (list (make-map "actor" "did:ma:runtime#duckie"
-                             "parent" "did:ma:runtime#garden"
-                             "kind" "agent"
-                             "protocol" "/ma/scheme/agent/0.0.1"
-                             "name" "Rubber Duckie"
-                             "nick" "Duckie"
-                             "description" "A duck."))
-             garden-msg)
-            "#,
-            &env,
-        )
-        .unwrap();
-
-        assert_eq!(eval_str("(node-parent)", &env), "did:ma:runtime#garden");
-        assert!(eval_bool("parent-confirmed?", &env));
-        assert!(!eval_bool("entering?", &env));
-    }
-
-    #[test]
-    fn agent_move_result_ignores_a_foreign_traverse_id() {
-        let env = agent_env();
-        install_send_reply_recorders(&env);
-        env.define(
-            Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
-        );
-        env.define(
-            Rc::from("room-msg"),
-            Value::Msg(sample_msg(
-                "did:ma:runtime#concourse",
-                "did:ma:runtime#duckie",
-            )),
-        );
-        agent_in_room(
-            &env,
-            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
-        );
-        eval_all(
-            r#"
-            ((find-method :wander) '() msg)
-            ((find-method :move)
-             (list (make-map "traverseId" "999"
-                             "exit" "did:ma:runtime#garden"
-                             "key" "k-7"))
-             room-msg)
-            "#,
-            &env,
-        )
-        .unwrap();
-
-        // An abandoned walk is ignored and the live traversal stays pending.
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
-
-        eval_all(
-            r#"
-            ((find-method :move)
-             (list (make-map "traverseId" "42"
-                             "exit" "did:ma:runtime#garden"
-                             "key" "k-7"))
-             room-msg)
-            "#,
-            &env,
-        )
-        .unwrap();
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
-        assert_eq!(
-            eval_str("(get-prop \"sent-target:2\")", &env),
-            "did:ma:runtime#garden"
-        );
-    }
-
-    #[test]
-    fn agent_wander_deny_clears_the_pending_traversal() {
-        let env = agent_env();
-        install_send_reply_recorders(&env);
-        env.define(
-            Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
-        );
-        env.define(
-            Rc::from("room-msg"),
-            Value::Msg(sample_msg(
-                "did:ma:runtime#concourse",
-                "did:ma:runtime#duckie",
-            )),
-        );
-        agent_in_room(
-            &env,
-            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
-        );
-
-        eval_all(
-            r#"
-            ((find-method :wander) '() msg)
-            ((find-method :move)
-             (list (make-map "traverseId" "42" "deny" "The room refuses you entry."))
-             room-msg)
-            "#,
-            &env,
-        )
-        .unwrap();
-
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
-        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 1);
-
-        eval_all("((find-method :wander) '() msg)", &env).unwrap();
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
     }
 
     #[test]
@@ -3986,78 +3707,6 @@ mod tests {
         assert_eq!(
             eval_str("(get-prop \"sent-target:1\")", &env),
             "did:ma:runtime#inventory"
-        );
-    }
-
-    #[test]
-    fn agent_repair_targets_the_pending_destination_not_the_room_it_left() {
-        // Regression: while a walk is in flight the agent's committed parent is
-        // still the room it left, and that room has already forgotten it when
-        // it relayed the move answer. An ordinary message arriving before the
-        // destination's :child commit must repair to the pending destination:
-        // announcing to the old room resurrects the agent there with a spurious
-        // :arrive.
-        let env = agent_env();
-        install_send_reply_recorders(&env);
-        let mut config = std::collections::HashMap::new();
-        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("self".to_string(), "did:ma:runtime#duckie".to_string());
-        crate::state::set_config(config);
-        env.define(
-            Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#duckie")),
-        );
-        env.define(
-            Rc::from("room-msg"),
-            Value::Msg(sample_msg(
-                "did:ma:runtime#concourse",
-                "did:ma:runtime#duckie",
-            )),
-        );
-        env.define(
-            Rc::from("narrate-msg"),
-            Value::Msg(sample_msg("did:ma:runtime#garden", "did:ma:runtime#duckie")),
-        );
-        agent_in_room(
-            &env,
-            "(map-set (make-map) \"north\" \"did:ma:runtime#north-exit\")",
-        );
-
-        eval_all(
-            r#"
-            ((find-method :wander) '() msg)
-            ((find-method :move)
-             (list (make-map "traverseId" "42"
-                             "exit" "did:ma:runtime#garden"
-                             "key" "k-7"))
-             room-msg)
-            (before-dispatch! narrate-msg)
-            "#,
-            &env,
-        )
-        .unwrap();
-
-        // :move to the old room, :enter at the destination, then the repair's
-        // :parent also names the destination.
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 3);
-        assert_eq!(
-            eval_str("(get-prop \"sent-target:3\")", &env),
-            "did:ma:runtime#garden"
-        );
-        assert!(eval_bool(
-            "(equal? (car (get-prop \"sent-term:3\")) :parent)",
-            &env
-        ));
-        assert!(eval_bool(
-            "(equal? (ctx-text (car (cdr (get-prop \"sent-term:3\"))) \"parent\") \"did:ma:runtime#garden\")",
-            &env
-        ));
-        // The committed parent is unchanged: this was a repair proposal, not a
-        // local commit.
-        assert_eq!(eval_str("(node-parent)", &env), "did:ma:runtime#concourse");
-        assert_eq!(
-            eval_str("(node-pending-parent)", &env),
-            "did:ma:runtime#garden"
         );
     }
 
@@ -5828,7 +5477,7 @@ mod tests {
                 "(exit-init \"dør\" \"did:ma:runtime#source\" \"did:ma:runtime#kitchen\" \"\")",
                 &env
             ),
-            "(set-init-prop! \"entrance\" \"did:ma:runtime#source\")\n(set-init-prop! \"exit\" \"did:ma:runtime#kitchen\")\n(set-init-prop! \"parent\" \"did:ma:runtime#root\")\n(ma-save-state!)\n"
+            "(set-init-prop! \"endpoints\" (list \"did:ma:runtime#source\" \"did:ma:runtime#kitchen\"))\n(set-init-prop! \"parent\" \"did:ma:runtime#root\")\n(ma-save-state!)\n"
         );
     }
 
@@ -5853,7 +5502,7 @@ mod tests {
                 "(exit-init \"north\" \"did:ma:runtime#source\" \"did:ma:runtime#kitchen\" \"\")",
                 &env
             ),
-            "(set-init-prop! \"owner\" \"did:ma:owner\")\n(set-init-prop! \"entrance\" \"did:ma:runtime#source\")\n(set-init-prop! \"exit\" \"did:ma:runtime#kitchen\")\n(set-init-prop! \"parent\" \"did:ma:runtime#root\")\n(ma-save-state!)\n"
+            "(set-init-prop! \"owner\" \"did:ma:owner\")\n(set-init-prop! \"endpoints\" (list \"did:ma:runtime#source\" \"did:ma:runtime#kitchen\"))\n(set-init-prop! \"parent\" \"did:ma:runtime#root\")\n(ma-save-state!)\n"
         );
 
         // A dug passage carries its minted lock key as `lock-secret`.
@@ -5862,7 +5511,7 @@ mod tests {
                 "(exit-init \"north\" \"did:ma:runtime#source\" \"did:ma:runtime#kitchen\" \"424242\")",
                 &env
             ),
-            "(set-init-prop! \"owner\" \"did:ma:owner\")\n(set-init-prop! \"entrance\" \"did:ma:runtime#source\")\n(set-init-prop! \"exit\" \"did:ma:runtime#kitchen\")\n(set-init-prop! \"lock-secret\" \"424242\")\n(set-init-prop! \"parent\" \"did:ma:runtime#root\")\n(ma-save-state!)\n"
+            "(set-init-prop! \"owner\" \"did:ma:owner\")\n(set-init-prop! \"endpoints\" (list \"did:ma:runtime#source\" \"did:ma:runtime#kitchen\"))\n(set-init-prop! \"lock-secret\" \"424242\")\n(set-init-prop! \"parent\" \"did:ma:runtime#root\")\n(ma-save-state!)\n"
         );
     }
 
@@ -5873,6 +5522,7 @@ mod tests {
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         config.insert("self".to_string(), "did:ma:runtime#room".to_string());
         crate::state::set_config(config);
+        eval_all("(set-prop! \"owner\" \"did:ma:runtime#kitchen\")", &env).unwrap();
 
         // :exit registers a passage dug from the far side: a local name bound to
         // the exit's DID-URL in this room's exits map.
@@ -5925,14 +5575,19 @@ mod tests {
     }
 
     #[test]
-    fn exit_fill_only_allows_source_room_to_end_it() {
+    fn exit_fill_only_allows_owner_or_endpoint_to_end_it() {
         let env = exit_env();
         let mut config = std::collections::HashMap::new();
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         config.insert("self".to_string(), "did:ma:runtime#north-exit".to_string());
         crate::state::set_config(config);
-        eval_all("(set-prop! \"entrance\" \"did:ma:runtime#room\")", &env).unwrap();
+        eval_all(
+            "(set-prop! \"endpoints\" (list \"did:ma:runtime#room\"))",
+            &env,
+        )
+        .unwrap();
 
+        // A bare :fill is not a signed fill request.
         env.define(
             Rc::from("msg"),
             Value::Msg(sample_term_msg(
@@ -5944,12 +5599,49 @@ mod tests {
         eval_all("(on-message msg)", &env).unwrap();
         assert!(eval_bool("(not (get-prop \"ended\"))", &env));
 
+        // A request signed by another actor is refused.
+        eval_all("(set! mock-signer \"did:ma:runtime#intruder\")", &env).unwrap();
+        env.define(
+            Rc::from("request"),
+            eval_all(
+                "(sign (make-map \"fill\" \"passage\" \"passage\" (self) \"requestedAt\" 0 \"expiresAt\" 9999999999))",
+                &env,
+            )
+            .unwrap(),
+        );
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:runtime#intruder",
+                "did:ma:runtime#north-exit",
+                Value::list(vec![
+                    Value::symbol(":fill"),
+                    eval_all("request", &env).unwrap(),
+                ]),
+            )),
+        );
+        eval_all("(on-message msg)", &env).unwrap();
+        assert!(eval_bool("(not (get-prop \"ended\"))", &env));
+
+        // A request signed by a known endpoint ends the passage.
+        eval_all("(set! mock-signer \"did:ma:runtime#room\")", &env).unwrap();
+        env.define(
+            Rc::from("request"),
+            eval_all(
+                "(sign (make-map \"fill\" \"passage\" \"passage\" (self) \"requestedAt\" 0 \"expiresAt\" 9999999999))",
+                &env,
+            )
+            .unwrap(),
+        );
         env.define(
             Rc::from("msg"),
             Value::Msg(sample_term_msg(
                 "did:ma:runtime#room",
                 "did:ma:runtime#north-exit",
-                Value::symbol(":fill"),
+                Value::list(vec![
+                    Value::symbol(":fill"),
+                    eval_all("request", &env).unwrap(),
+                ]),
             )),
         );
         eval_all("(on-message msg)", &env).unwrap();
@@ -6131,12 +5823,14 @@ mod tests {
     }
 
     #[test]
-    fn root_ctx_uses_only_configured_full_service_did_urls() {
+    fn root_ctx_publishes_only_configured_full_service_did_urls() {
         let env = root_actor_env();
         install_send_reply_recorders(&env);
         let mut config = std::collections::HashMap::new();
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         config.insert("self".to_string(), "did:ma:runtime#root".to_string());
+        config.insert("root".to_string(), "did:ma:runtime#root".to_string());
+        config.insert("start".to_string(), "did:ma:runtime#concourse".to_string());
         config.insert(
             "scheduler".to_string(),
             "did:ma:runtime#scheduler".to_string(),
@@ -6170,10 +5864,19 @@ mod tests {
             ),
             "did:ma:runtime#scheduler"
         );
+        assert_eq!(
+            eval_str(
+                "(ctx-text (car (cdr (get-prop \"reply-term:1\"))) \"entrance\")",
+                &env
+            ),
+            "did:ma:runtime#concourse"
+        );
 
         let mut fragment_config = std::collections::HashMap::new();
         fragment_config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         fragment_config.insert("self".to_string(), "did:ma:runtime#root".to_string());
+        fragment_config.insert("root".to_string(), "did:ma:runtime#root".to_string());
+        fragment_config.insert("start".to_string(), "did:ma:runtime#concourse".to_string());
         fragment_config.insert("scheduler".to_string(), "#scheduler".to_string());
         crate::state::set_config(fragment_config);
 
@@ -6181,7 +5884,14 @@ mod tests {
 
         assert_eq!(
             eval_all("(car (get-prop \"reply-term:2\"))", &env).unwrap(),
-            Value::symbol(":error")
+            Value::symbol(":ok")
+        );
+        assert_eq!(
+            eval_str(
+                "(or (ctx-text (car (cdr (get-prop \"reply-term:2\"))) \"scheduler\") \"none\")",
+                &env
+            ),
+            "none"
         );
     }
 
@@ -6247,6 +5957,8 @@ mod tests {
         let mut config = std::collections::HashMap::new();
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         config.insert("self".to_string(), "did:ma:runtime#root".to_string());
+        config.insert("root".to_string(), "did:ma:runtime#root".to_string());
+        config.insert("start".to_string(), "did:ma:runtime#concourse".to_string());
         config.insert(
             "scheduler".to_string(),
             "did:ma:runtime#scheduler".to_string(),
@@ -6289,7 +6001,7 @@ mod tests {
                   (map-set
                     (map-set (make-map) "runtime" "did:ma:runtime")
                     "root" "did:ma:runtime#root")
-                  "scheduler" "did:ma:runtime#scheduler")
+                  "entrance" "did:ma:runtime#concourse")
                 "rev" 1))
             "#,
             &env,
@@ -6313,8 +6025,8 @@ mod tests {
             Value::symbol(":ok")
         );
         assert_eq!(
-            eval_str("(ctx-text (get-prop \"ctx\") \"scheduler\")", &env),
-            "did:ma:runtime#scheduler"
+            eval_str("(ctx-text (get-prop \"ctx\") \"entrance\")", &env),
+            "did:ma:runtime#concourse"
         );
 
         env.define(
@@ -6814,6 +6526,18 @@ mod tests {
         assert_eq!(run("(symbol? 'x)"), Value::Bool(true));
         assert_eq!(run("(map? (make-map))"), Value::Bool(true));
         assert_eq!(run("(procedure? car)"), Value::Bool(true));
+    }
+
+    #[test]
+    fn cbor_roundtrip() {
+        assert_eq!(
+            run(r#"(cbor-decode (cbor-encode (make-map "a" 1 "b" "x")))"#),
+            run(r#"(make-map "a" 1 "b" "x")"#)
+        );
+        assert_eq!(
+            run(r#"(map-ref (cbor-decode (cbor-encode (make-map "n" (list 1 2 3)))) "n")"#),
+            run("(list 1 2 3)")
+        );
     }
 
     #[test]

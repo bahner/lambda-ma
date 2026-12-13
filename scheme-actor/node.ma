@@ -611,7 +611,8 @@
 (define (node-orphanable-child-ctx? ctx)
   (or (equal? (ctx-text ctx "kind") "thing")
       (equal? (ctx-text ctx "kind") "agent")
-      (equal? (ctx-text ctx "kind") "container")))
+      (equal? (ctx-text ctx "kind") "container")
+      (equal? (ctx-text ctx "kind") "trigger")))
 
 (define (node-root-orphan-ctx? ctx msg)
   (let ((actor (ctx-text ctx "actor"))
@@ -975,7 +976,7 @@
            (cond ((not existing)
                   (reply-ok msg))
                  ((not (node-orphanable-child-ctx? existing))
-                  (reply-error msg "root may orphan only thing, agent, or container children"))
+                  (reply-error msg "root may orphan only thing, agent, container, or trigger children"))
                  (else
                   (begin
                     (forget-child! (ctx-text (car args) "actor"))
@@ -1009,6 +1010,11 @@
   (if (null? args)
       (reply-ok-with msg (if (equal? (node-parent) "") "(none)" (node-parent)))
       (reply-error msg "usage: :parent?")))
+
+(define (handle-node-where? args msg)
+  (if (null? args)
+      (reply-ok-with msg (if (equal? (node-parent) "") "(none)" (node-parent)))
+      (reply-error msg "usage: :where?")))
 
 (define (handle-node-children? args msg)
   (cond ((not (null? args))
@@ -1064,6 +1070,8 @@
            (propose-node-parent! (root))
            (reply-ok msg)))))
 
+(define (node-child-commit-valid? ctx commit msg) #f)
+
 (define (node-confirmation-valid? ctx msg)
   (let ((target-parent (ctx-text ctx "parent"))
         (pending (node-pending-parent)))
@@ -1100,6 +1108,15 @@
       (reply-ok-with msg (node-children-query-text)))
      (else
       (reply-error msg "only owner may list children"))))
+        ((and (pair? args) (pair? (cdr args)) (null? (cdr (cdr args))))
+         (let ((ctx (car args))
+               (commit (car (cdr args))))
+           (if (node-child-commit-valid? ctx commit msg)
+               (begin
+                 (commit-node-parent! ctx)
+                 (node-confirm-parent!)
+                 (reply-ok msg))
+               (reply-error msg "child ctx must carry a valid traversal commit"))))
         ((not (null? (cdr args)))
          (reply-error msg "usage: :child [ctx]"))
         ; Refresh: current parent updates our ctx without changing the relationship.
@@ -1126,6 +1143,230 @@
            (commit-node-parent! (car args))
            (node-confirm-parent!)
            (reply-ok msg)))))
+
+; ── COSE traversal statements ─────────────────────────────────────────────
+; The host sign primitive signs the CBOR encoding of a Scheme value with this
+; entity's #sign key and sets the issuer to its DID-URL. verify returns
+; {issuer, data}; data is the CBOR payload bytes.
+
+(define (signed-statement signed)
+  (if (bytes? signed)
+      (let ((outer (verify signed)))
+        (if (map? outer)
+            (let ((data (map-ref outer "data" #f))
+                  (issuer (map-ref outer "issuer" #f)))
+              (if (and (bytes? data) (non-empty-string? issuer))
+                  (let ((payload (cbor-decode data)))
+                    (if (map? payload)
+                        (make-map "issuer" issuer "payload" payload)
+                        #f))
+                  #f))
+            #f))
+      #f))
+
+(define (statement-issuer statement)
+  (if (map? statement) (map-ref statement "issuer" #f) #f))
+
+(define (statement-payload statement)
+  (if (map? statement) (map-ref statement "payload" #f) #f))
+
+(define (statement-text statement key)
+  (ctx-text (statement-payload statement) key))
+
+(define (statement-int statement key)
+  (let ((value (map-ref (statement-payload statement) key #f)))
+    (if (number? value) value #f)))
+
+(define (statement-bytes statement key)
+  (let ((value (map-ref (statement-payload statement) key #f)))
+    (if (bytes? value) value #f)))
+
+(define (statement-map statement key)
+  (let ((value (map-ref (statement-payload statement) key #f)))
+    (if (map? value) value #f)))
+
+(define (traversal-now msg)
+  (let ((value (msg-created-at msg)))
+    (if (number? value) value 0)))
+
+(define (traversal-fresh? expires now)
+  (and (number? expires) (> expires now)))
+
+(define (traversal-id)
+  (string-append (number->string (ma-random 9223372036854775807))
+                 "-"
+                 (number->string (ma-random 9223372036854775807))))
+
+(define (traverse-intent-statement signed)
+  (let ((statement (signed-statement signed)))
+    (if (map? statement)
+        (let ((p (statement-payload statement)))
+          (if (and (equal? (statement-issuer statement) (ctx-text p "did"))
+                   (equal? (ctx-text p "intent") "traverse")
+                   (is-did-url? (ctx-text p "did"))
+                   (is-did-url? (ctx-text p "passage"))
+                   (non-empty-string? (ctx-text p "traverseId"))
+                   (number? (map-ref p "expiresAt" #f)))
+              statement
+              #f))
+        #f)))
+
+(define (traverse-attestation-statement signed)
+  (let ((statement (signed-statement signed)))
+    (if (map? statement)
+        (let ((p (statement-payload statement)))
+          (if (and (equal? (statement-issuer statement) (ctx-text p "location"))
+                   (is-did-url? (ctx-text p "location"))
+                   (map? (map-ref p "child" #f))
+                   (bytes? (map-ref p "intent" #f)))
+              statement
+              #f))
+        #f)))
+
+(define (traverse-user-ctx-statement signed)
+  (let ((statement (signed-statement signed)))
+    (if (map? statement)
+        (let ((p (statement-payload statement)))
+          (if (and (is-did-url? (statement-issuer statement))
+                   (is-did-url? (ctx-text p "subject"))
+                   (is-did-url? (ctx-text p "location"))
+                   (map? (map-ref p "child" #f))
+                   (map? (map-ref p "attributes" #f))
+                   (bytes? (map-ref p "intent" #f))
+                   (number? (map-ref p "expiresAt" #f)))
+              statement
+              #f))
+        #f)))
+
+(define (traverse-approval-statement signed)
+  (let ((statement (signed-statement signed)))
+    (if (map? statement)
+        (let* ((p (statement-payload statement))
+               (att (map-ref p "attestation" #f))
+               (usr (map-ref p "user" #f)))
+          (if (and (is-did-url? (ctx-text p "destination"))
+                   (number? (map-ref p "expiresAt" #f))
+                   (or (bytes? att) (bytes? usr))
+                   (not (and (bytes? att) (bytes? usr))))
+              statement
+              #f))
+        #f)))
+
+(define (traverse-redirect-statement signed)
+  (let ((statement (signed-statement signed)))
+    (if (map? statement)
+        (let ((p (statement-payload statement)))
+          (if (and (equal? (ctx-text p "redirect") "traverse")
+                   (bytes? (map-ref p "approval" #f))
+                   (is-did-url? (ctx-text p "destination"))
+                   (number? (map-ref p "expiresAt" #f)))
+              statement
+              #f))
+        #f)))
+
+(define (traverse-commit-statement signed)
+  (let ((statement (signed-statement signed)))
+    (if (map? statement)
+        (let ((p (statement-payload statement)))
+          (if (and (equal? (ctx-text p "commit") "traverse")
+                   (bytes? (map-ref p "approval" #f))
+                   (map? (map-ref p "ctx" #f))
+                   (number? (map-ref p "committedAt" #f)))
+              statement
+              #f))
+        #f)))
+
+(define (traverse-intent-valid? statement expected-did expected-passage expected-source)
+  (let ((p (statement-payload statement)))
+    (and (map? p)
+         (equal? (statement-issuer statement) expected-did)
+         (equal? (ctx-text p "did") expected-did)
+         (equal? (ctx-text p "passage") expected-passage)
+         (or (not (non-empty-string? expected-source))
+             (equal? (ctx-text p "source") expected-source)))))
+
+; Proof checks shared by any room that accepts a passage approval. Each
+; returns #f when the proof is usable, else an error text.
+(define (attestation-proof-error proof intent-p)
+  (let ((source (ctx-text intent-p "source")))
+    (cond ((not (map? proof))
+           "approval proof is invalid")
+          ((not (equal? (statement-issuer proof) source))
+           "attestation was not signed by the source room")
+          ((not (equal? (statement-text proof "location") source))
+           "attestation location is not the intent source")
+          (else #f))))
+
+(define (user-ctx-proof-error proof intent-p now)
+  (cond ((not (map? proof))
+         "approval proof is invalid")
+        ((not (traversal-fresh? (statement-int proof "expiresAt") now))
+         "user ctx has expired")
+        ((not (equal? (statement-text proof "subject") (ctx-text intent-p "did")))
+         "user ctx subject is not the traveller")
+        ((not (is-did-url? (statement-text proof "location")))
+         "user ctx has no location")
+        (else #f)))
+
+(define (traverse-house)
+  (let ((ctx (stored-runtime-ctx)))
+    (if (map? ctx) (ctx-text ctx "house") "")))
+
+(define (next-child-rev actor)
+  (+ 1 (let ((ctx (child-ctx actor)))
+         (if (and (map? ctx) (number? (map-ref ctx "rev" #f)))
+             (map-ref ctx "rev" #f)
+             0))))
+
+(define presentation-keys
+  (list "name" "nick" "description" "visible" "colour" "color" "icon" "image"))
+
+(define (presentation-key? key)
+  (member-string? key presentation-keys))
+
+(define (copy-presentation base source)
+  (let loop ((entries (map->alist (if (map? source) source (make-map)))) (out base))
+    (if (null? entries)
+        out
+        (let ((key (car (car entries)))
+              (value (cdr (car entries))))
+          (if (presentation-key? key)
+              (loop (cdr entries) (map-set out key value))
+              (loop (cdr entries) out))))))
+
+(define (traversal-child-ctx intent-p proof-p user-p)
+  (let* ((did (ctx-text intent-p "did"))
+         (proof-child (if (map? proof-p) (map-ref proof-p "child" #f) #f))
+         (kind (let ((k (ctx-text proof-child "kind")))
+                 (if (non-empty-string? k) k "h00man")))
+         (protocol (let ((p (ctx-text proof-child "protocol")))
+                     (if (non-empty-string? p) p "/ma/agent/0.0.1")))
+         (base (make-map "actor" did
+                         "did" did
+                         "parent" (canonical-actor (self))
+                         "kind" kind
+                         "protocol" protocol
+                         "rev" (next-child-rev did)))
+         (with-proof (copy-presentation base proof-child))
+         (with-user (if (map? user-p)
+                        (copy-presentation
+                          (copy-presentation with-proof (map-ref user-p "child" #f))
+                          (map-ref user-p "attributes" #f))
+                        with-proof))
+         (name (ctx-text intent-p "name"))
+         (nick (ctx-text intent-p "nick")))
+    (let* ((out (if (non-empty-string? name) (map-set with-user "name" name) with-user))
+           (out (if (non-empty-string? nick) (map-set out "nick" nick) out)))
+      out)))
+
+(define (report-house-ctx! ctx commit)
+  (let ((house (traverse-house)))
+    (if (non-empty-string? house)
+        (ma-send! (canonical-actor house)
+                  (if (bytes? commit)
+                      (list :did-ctx ctx commit)
+                      (list :did-ctx ctx)))
+        #f)))
 
 (set-meta-method! :parent handle-node-parent)
 (set-rpc-method! :parent? handle-node-parent?)

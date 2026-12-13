@@ -48,6 +48,7 @@ pub fn install(env: &Rc<Env>) {
     def!("number?", b_number_p);
     def!("boolean?", b_boolean_p);
     def!("symbol?", b_symbol_p);
+    def!("bytes?", b_bytes_p);
     def!("map?", b_map_p);
     def!("procedure?", b_procedure_p);
 
@@ -73,6 +74,8 @@ pub fn install(env: &Rc<Env>) {
     def!("symbol->string", b_symbol_to_string);
     def!("string->symbol", b_string_to_symbol);
     def!("blake3", b_blake3);
+    def!("cbor-encode", b_cbor_encode);
+    def!("cbor-decode", b_cbor_decode);
 
     // Maps
     def!("make-map", b_make_map);
@@ -796,6 +799,29 @@ fn b_blake3(args: &[Value]) -> EvalResult<Value> {
         out.push(b"0123456789abcdef"[(byte & 0x0f) as usize] as char);
     }
     Ok(Value::str(out))
+}
+
+fn b_cbor_encode(args: &[Value]) -> EvalResult<Value> {
+    let value = one_arg("cbor-encode", args)?;
+    crate::cbor::encode(value).map(Value::Bytes)
+}
+
+fn b_cbor_decode(args: &[Value]) -> EvalResult<Value> {
+    let value = one_arg("cbor-decode", args)?;
+    let Value::Bytes(bytes) = value else {
+        return Err(EvalError::new(format!(
+            "cbor-decode: expected a byte string, found {}",
+            value.type_name()
+        )));
+    };
+    crate::cbor::decode(bytes)
+}
+
+fn b_bytes_p(args: &[Value]) -> EvalResult<Value> {
+    Ok(Value::Bool(matches!(
+        one_arg("bytes?", args)?,
+        Value::Bytes(_)
+    )))
 }
 
 fn b_equal_p(args: &[Value]) -> EvalResult<Value> {

@@ -27,11 +27,14 @@
 ; leave an agent permanently "moving"; the room and the passage keep their
 ; in-flight traversal records in memory for the same reason.
 (define travel-id "")
+(define travel-passage "")
+(define travel-room "")
+(define travel-intent #f)
 
 (define (travel-pending?)
   (non-empty-string? travel-id))
 
-; Memory-only: we sent the final :enter and are waiting for the destination's
+; Memory-only: we sent the final intent and are waiting for the destination's
 ; :child commit. Until it arrives `node-parent` still names the room we left,
 ; so a second walk must not start and the handshake repair must not re-announce
 ; there.
@@ -39,6 +42,13 @@
 
 (define (movement-pending?)
   (or (travel-pending?) entering?))
+
+(define (clear-travel!)
+  (begin
+    (set! travel-id "")
+    (set! travel-passage "")
+    (set! travel-room "")
+    (set! travel-intent #f)))
 
 ; The destination's :child is the commit that ends the movement. node.ma calls
 ; this hook on every committed parent change (walk, hold, or :set-parent).
@@ -50,7 +60,7 @@
 (define (node-parent-change-blocked?)
   entering?)
 
-; The parent room's cached `exits` map (local name -> exit DID-URL). A room
+; The parent room's cached `exits` map (local name -> passage DID-URL). A room
 ; pushes a fresh :child whenever its exits change, so this snapshot is the
 ; source for both :exits? and wander's direction check.
 (define (room-exits)
@@ -84,19 +94,33 @@
       (owner-caller? msg)
       (same-actor? (msg-from msg) (scheduler-url))))
 
-; One walk is one move ctx to the room. With no direction the room chooses a
-; random exit; the answer arrives later as a :move carrying either `deny` or
-; the established exit plus the key to present there.
-(define (start-travel! direction)
-  (let ((tid (number->string (ma-random 9223372036854775807))))
-    (begin
-      (set! travel-id tid)
-      (ma-send! (node-parent)
-                (list :move
-                      (if (non-empty-string? direction)
-                          (make-map "traverseId" tid "direction" direction)
-                          (make-map "traverseId" tid))))
-      tid)))
+; One walk is one signed intent sent to the current room. With no direction
+; the agent picks an available exit from the cached room ctx. The passage and
+; destination answer through the room; the destination's :child carries the
+; commit that ends the movement.
+(define (start-travel! direction room msg)
+  (let* ((exits (room-exits))
+         (passage (if (non-empty-string? direction)
+                      (map-ref exits direction #f)
+                      (let ((names (map-keys exits)))
+                        (if (null? names) #f (map-ref exits (car names))))))
+         (now (msg-created-at msg))
+         (tid (traversal-id))
+         (intent-map (make-map "intent" "traverse"
+                               "did" (self)
+                               "source" (canonical-actor room)
+                               "passage" (canonical-actor passage)
+                               "traverseId" tid
+                               "issuedAt" now
+                               "expiresAt" (+ now 60)
+                               "name" (name)
+                               "nick" (nick))))
+    (set! travel-id tid)
+    (set! travel-passage (canonical-actor passage))
+    (set! travel-room (canonical-actor room))
+    (set! travel-intent intent-map)
+    (ma-send! (canonical-actor room) (list :leave (sign intent-map)))
+    tid))
 
 (define (wander! args msg)
   (let ((direction (join-words args)))
@@ -115,62 +139,75 @@
            (reply-error msg (string-append "no exit named " direction " here")))
           (else
            (begin
-             (start-travel! direction)
+             (start-travel! direction (node-parent) msg)
              (reply-ok msg))))))
 
-; The source room already removed us and the destination holds a grant for
-; this traversal; present the key to complete it. A foreign traverseId is an
-; abandoned walk and must be ignored, not retried.
-;
-; The destination is declared as pending-parent before the :enter: its :child
-; ack is the confirmation that commits the move. Without that pending value
-; the ack is refused and this agent keeps naming the room it just left.
-(define (complete-travel! ctx)
-  (let ((tid (ctx-text ctx "traverseId"))
-        (dest (ctx-text ctx "exit"))
-        (key (ctx-text ctx "key"))
-        (deny (ctx-text ctx "deny")))
-    (if (not (equal? tid travel-id))
-        #f
-        (begin
-          (set! travel-id "")
-          (if (and (not (non-empty-string? deny))
-                   (non-empty-string? dest))
-              (begin
-                (set! entering? #t)
-                (node-unconfirm-parent!)
-                (set-node-pending-parent! dest)
-                (ma-send! (canonical-actor dest)
-                          (list :enter
-                                (map-set (map-set (node-ctx-for-parent dest)
-                                                  "traverseId" tid)
-                                         "key" key))))
-              (begin
-                (set! entering? #f)
-                (sync-node-here-to-parent!)
-                #f))))))
+; The destination's :child carries its signed commit. Accept it only for the
+; live intent, from the committing room, with the passage's approval and the
+; source proof embedded. node.ma then commits the parent without a pending
+; proposal.
+(define (node-child-commit-valid? ctx commit msg)
+  (let* ((statement (traverse-commit-statement commit))
+         (cp (statement-payload statement))
+         (approval-bytes (if (map? cp) (map-ref cp "approval" #f) #f))
+         (approval (if (bytes? approval-bytes)
+                       (traverse-approval-statement approval-bytes)
+                       #f))
+         (ap (statement-payload approval))
+         (attestation-bytes (if (map? ap) (map-ref ap "attestation" #f) #f))
+         (user-bytes (if (map? ap) (map-ref ap "user" #f) #f))
+         (proof (if (bytes? user-bytes)
+                    (traverse-user-ctx-statement user-bytes)
+                    (traverse-attestation-statement attestation-bytes)))
+         (pp (statement-payload proof))
+         (intent-bytes (if (map? pp) (map-ref pp "intent" #f) #f))
+         (intent (if (bytes? intent-bytes)
+                     (traverse-intent-statement intent-bytes)
+                     #f))
+         (ip (statement-payload intent))
+         (committing (statement-issuer statement))
+         (now (traversal-now msg)))
+    (and (non-empty-string? travel-id)
+         (map? statement)
+         (map? approval)
+         (map? intent)
+         (equal? (map-ref cp "ctx") ctx)
+         (equal? committing (ctx-text ctx "parent"))
+         (equal? (ctx-text ctx "actor") (self))
+         (equal? (ctx-text ip "did") (self))
+         (equal? (ctx-text ip "traverseId") travel-id)
+         (equal? (ctx-text ip "passage") travel-passage)
+         (equal? (ctx-text ap "destination") committing)
+         (equal? (statement-issuer approval) travel-passage)
+         (equal? (ctx-text pp "location") travel-room)
+         (same-actor? (ctx-text (map-ref pp "child" #f) "actor") (self))
+         (or (bytes? attestation-bytes) (bytes? user-bytes))
+         (not (and (bytes? attestation-bytes) (bytes? user-bytes)))
+         (traversal-fresh? (map-ref ip "expiresAt" #f) now)
+         (begin
+           (clear-travel!)
+           (set! entering? #t)
+           #t))))
+
+; A refusal or timeout ends the live traversal. A technical :error from the
+; source room names the room; a passage error carries the traverseId.
+(set-meta-method! :error
+  (lambda (args msg)
+    (let ((payload (if (null? args) #f (car args))))
+      (cond ((and (map? payload)
+                  (non-empty-string? travel-id)
+                  (equal? (ctx-text payload "traverseId") travel-id))
+             (begin (clear-travel!) #f))
+            ((and (non-empty-string? travel-id)
+                  (same-actor? (msg-from msg) travel-room))
+             (begin (clear-travel!) #f))
+            (else #f)))))
 
 ; Direct entry to a room whose DID-URL is already known, as used by the
 ; bootstrap init payload. Exit-routed movement is :wander; this path has no
 ; passage, so the destination's own admission rules decide.
 (define (enter room)
   (ma-send! (canonical-actor room) (list :enter (node-ctx-for-parent room))))
-
-; A :move from the avatar asks this agent to walk; a :move from the current
-; room is the routed answer to that walk. The move ctx distinguishes them.
-(define (handle-move! args msg)
-  (let ((ctx (if (null? args) #f (car args))))
-    (if (and (map? ctx) (non-empty-string? (ctx-text ctx "traverseId")))
-        (complete-travel! ctx)
-        (wander! args msg))))
-
-(define (ctx-alist-ref ctx key)
-  (cond ((null? ctx) #f)
-        ((and (pair? (car ctx))
-              (equal? (car (car ctx)) key)
-              (pair? (cdr (car ctx))))
-         (car (cdr (car ctx))))
-        (else (ctx-alist-ref (cdr ctx) key))))
 
 (define (recycle! msg)
   (let ((old-parent (node-parent)))
@@ -220,9 +257,7 @@
   (lambda (args msg)
     (reply-ok-with msg (string-append (name) "\n" (description)))))
 
-(set-rpc-method! :where?
-  (lambda (args msg)
-    (reply-ok-with msg (if (equal? (node-parent) "") "(none)" (node-parent)))))
+(set-rpc-method! :where? handle-node-where?)
 
 (set-internal-rpc-method! :report-parent handle-node-report-parent!)
 
@@ -236,8 +271,6 @@
 (set-rpc-method! :exits?
   (lambda (args msg)
     (reply-ok-with msg (exit-entries))))
-
-(set-cmd-method! :move handle-move!)
 
 (set-cmd-method! :wander wander!)
 
