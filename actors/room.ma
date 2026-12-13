@@ -1824,6 +1824,17 @@
             (else
              (handle-walk-request! ctx msg))))))
 
+; Forge is a room gate: the forger must be present, and the room's occupancy
+; limit applies. node.ma owns the handler; this kind overrides its admission.
+(define (node-forge-admission-error ctx msg)
+  (cond ((not (child-ctx (canonical-actor (msg-from msg))))
+         "forge refused: caller is not present in this room")
+        ((>= (node-children-count) (node-max-children))
+         "forge refused: max-children limit reached")
+        (else #f)))
+
+(set-rpc-method! :forge handle-node-forge)
+
 ; Lifecycle signals from the runtime.
 (define (on-signal term)
   (cond ((or (equal? (verb-of term) :init)

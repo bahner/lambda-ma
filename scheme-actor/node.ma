@@ -1235,4 +1235,3 @@
                                 fragment)))
              (reply-ok-with msg actor))))))
 
-(set-rpc-method! :forge handle-node-forge)

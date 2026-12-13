@@ -792,9 +792,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn node_forge_creates_child_and_replies_with_new_entity_url() {
-        let env = node_env();
+    fn forge_room_env() -> Rc<Env> {
+        let env = room_env();
         let mut config = std::collections::HashMap::new();
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         config.insert("self".to_string(), "did:ma:runtime#room".to_string());
@@ -813,12 +812,19 @@ mod tests {
             &env,
         )
         .unwrap();
-        let ctx = eval_all(
-            r#"(map-set (map-set (map-set (make-map) "kind" "/ma/thing/0.0.1") "name" "Lamp") "owner" "did:ma:sneaky")"#,
-            &env,
+        eval_all(r#"(test-did-presence! "did:ma:owner" (make-map))"#, &env).unwrap();
+        env
+    }
+
+    fn forge_ctx(env: &Rc<Env>) -> Value {
+        eval_all(
+            r#"(map-set (map-set (make-map) "kind" "/ma/thing/0.0.1") "name" "Lamp")"#,
+            env,
         )
-        .unwrap();
-        env.define(Rc::from("forge_ctx"), ctx.clone());
+        .unwrap()
+    }
+
+    fn send_forge(env: &Rc<Env>, ctx: Value) {
         env.define(
             Rc::from("forge_msg"),
             Value::Msg(sample_term_msg(
@@ -827,8 +833,18 @@ mod tests {
                 Value::list(vec![Value::symbol(":forge"), ctx]),
             )),
         );
+        eval_all("(on-message forge_msg)", env).unwrap();
+    }
 
-        eval_all("(on-message forge_msg)", &env).unwrap();
+    #[test]
+    fn room_forge_creates_entity_and_replies_with_url() {
+        let env = forge_room_env();
+        let ctx = eval_all(
+            r#"(map-set (map-set (map-set (make-map) "kind" "/ma/thing/0.0.1") "name" "Lamp") "owner" "did:ma:sneaky")"#,
+            &env,
+        )
+        .unwrap();
+        send_forge(&env, ctx);
 
         assert_eq!(
             eval_str("(get-prop \"forge-kind\")", &env),
@@ -845,8 +861,9 @@ mod tests {
         assert!(init.contains("(set-init-prop! \"name\" \"Lamp\")"));
         assert!(init.contains("(set-init-prop! \"owner\" \"did:ma:owner\")"));
         // The forged entity is born into its forger's hand: parent is the
-        // forger, not the creating actor, and genesis announces itself.
+        // forger, not the room, and genesis announces itself.
         assert!(init.contains("(set-init-prop! \"parent\" \"did:ma:owner\")"));
+        assert!(init.contains("(set-init-prop! \"here\" \"did:ma:runtime#room\")"));
         assert!(init.contains("(announce-node-parent!)"));
         assert!(!init.contains("did:ma:sneaky"));
         assert_eq!(
@@ -859,110 +876,40 @@ mod tests {
     }
 
     #[test]
-    fn node_forge_seeds_child_here_from_room_forger() {
-        let env = node_env();
-        let mut config = std::collections::HashMap::new();
-        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("self".to_string(), "did:ma:runtime#room".to_string());
-        config.insert("kind".to_string(), "/ma/room/0.0.1".to_string());
-        crate::state::set_config(config);
-        install_send_reply_recorders(&env);
-        eval_all(
-            r#"
-            (define (ma-random n) 42)
-            (define (ma-create-actor kind behaviour init fragment)
-              (set-prop! "forge-init" init)
-              "did:ma:runtime#newthing1")
-            "#,
-            &env,
-        )
-        .unwrap();
-        let ctx = eval_all(
-            r#"(map-set (map-set (make-map) "kind" "/ma/thing/0.0.1") "name" "Lamp")"#,
-            &env,
-        )
-        .unwrap();
-        env.define(Rc::from("forge_ctx"), ctx.clone());
-        env.define(
-            Rc::from("forge_msg"),
-            Value::Msg(sample_term_msg(
-                "did:ma:owner",
-                "did:ma:runtime#room",
-                Value::list(vec![Value::symbol(":forge"), ctx]),
-            )),
-        );
-
-        eval_all("(on-message forge_msg)", &env).unwrap();
+    fn room_forge_seeds_here_from_room() {
+        let env = forge_room_env();
+        let ctx = forge_ctx(&env);
+        send_forge(&env, ctx);
 
         let init = eval_str("(get-prop \"forge-init\")", &env);
         assert!(init.contains("(set-init-prop! \"here\" \"did:ma:runtime#room\")"));
     }
 
     #[test]
-    fn node_forge_seeds_child_here_from_container_forger() {
-        let env = node_env();
-        let mut config = std::collections::HashMap::new();
-        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("self".to_string(), "did:ma:runtime#box".to_string());
-        config.insert("kind".to_string(), "/ma/container/0.0.1".to_string());
-        crate::state::set_config(config);
-        eval_all(
-            r#"(set-init-prop! "here" "did:ma:runtime#concourse")"#,
-            &env,
-        )
-        .unwrap();
-        install_send_reply_recorders(&env);
-        eval_all(
-            r#"
-            (define (ma-random n) 42)
-            (define (ma-create-actor kind behaviour init fragment)
-              (set-prop! "forge-init" init)
-              "did:ma:runtime#newthing2")
-            "#,
-            &env,
-        )
-        .unwrap();
-        let ctx = eval_all(
-            r#"(map-set (map-set (make-map) "kind" "/ma/thing/0.0.1") "name" "Lamp")"#,
-            &env,
-        )
-        .unwrap();
-        env.define(Rc::from("forge_ctx"), ctx.clone());
-        env.define(
-            Rc::from("forge_msg"),
-            Value::Msg(sample_term_msg(
-                "did:ma:owner",
-                "did:ma:runtime#box",
-                Value::list(vec![Value::symbol(":forge"), ctx]),
-            )),
-        );
-
-        eval_all("(on-message forge_msg)", &env).unwrap();
-
-        let init = eval_str("(get-prop \"forge-init\")", &env);
-        assert!(init.contains("(set-init-prop! \"here\" \"did:ma:runtime#concourse\")"));
-    }
-
-    #[test]
-    fn node_forge_rejects_ctx_missing_kind_or_name() {
-        let env = node_env();
+    fn room_forge_refuses_absent_caller() {
+        let env = room_env();
         let mut config = std::collections::HashMap::new();
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         config.insert("self".to_string(), "did:ma:runtime#room".to_string());
         crate::state::set_config(config);
         install_send_reply_recorders(&env);
-        let ctx = eval_all(r#"(map-set (make-map) "kind" "/ma/thing/0.0.1")"#, &env).unwrap();
-        env.define(Rc::from("forge_ctx"), ctx.clone());
-        env.define(
-            Rc::from("forge_msg"),
-            Value::Msg(sample_term_msg(
-                "did:ma:owner",
-                "did:ma:runtime#room",
-                Value::list(vec![Value::symbol(":forge"), ctx]),
-            )),
-        );
+        let ctx = forge_ctx(&env);
+        send_forge(&env, ctx);
 
-        eval_all("(on-message forge_msg)", &env).unwrap();
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
+            Value::list(vec![
+                Value::symbol(":error"),
+                Value::str("forge refused: caller is not present in this room")
+            ])
+        );
+    }
+
+    #[test]
+    fn room_forge_rejects_ctx_missing_kind_or_name() {
+        let env = forge_room_env();
+        let ctx = eval_all(r#"(map-set (make-map) "kind" "/ma/thing/0.0.1")"#, &env).unwrap();
+        send_forge(&env, ctx);
 
         assert_eq!(
             eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
@@ -974,28 +921,14 @@ mod tests {
     }
 
     #[test]
-    fn node_forge_rejects_did_name() {
-        let env = node_env();
-        let mut config = std::collections::HashMap::new();
-        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("self".to_string(), "did:ma:runtime#room".to_string());
-        crate::state::set_config(config);
-        install_send_reply_recorders(&env);
+    fn room_forge_rejects_did_name() {
+        let env = forge_room_env();
         let ctx = eval_all(
             r#"(map-set (map-set (make-map) "kind" "/ma/thing/0.0.1") "name" "did:ma:runtime#lamp")"#,
             &env,
         )
         .unwrap();
-        env.define(
-            Rc::from("forge_msg"),
-            Value::Msg(sample_term_msg(
-                "did:ma:owner",
-                "did:ma:runtime#room",
-                Value::list(vec![Value::symbol(":forge"), ctx]),
-            )),
-        );
-
-        eval_all("(on-message forge_msg)", &env).unwrap();
+        send_forge(&env, ctx);
 
         assert_eq!(
             eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
@@ -1004,34 +937,14 @@ mod tests {
                 Value::str("usage: :forge <ctx with kind, name>")
             ])
         );
-        assert!(eval_bool("(not (has-prop? \"sent-count\"))", &env));
     }
 
     #[test]
-    fn node_forge_refuses_when_max_children_reached() {
-        let env = node_env();
-        let mut config = std::collections::HashMap::new();
-        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("self".to_string(), "did:ma:runtime#room".to_string());
-        crate::state::set_config(config);
-        install_send_reply_recorders(&env);
+    fn room_forge_refuses_when_max_children_reached() {
+        let env = forge_room_env();
         eval_all(r#"(set-prop! "max-children" "0")"#, &env).unwrap();
-        let ctx = eval_all(
-            r#"(map-set (map-set (make-map) "kind" "/ma/thing/0.0.1") "name" "Lamp")"#,
-            &env,
-        )
-        .unwrap();
-        env.define(Rc::from("forge_ctx"), ctx.clone());
-        env.define(
-            Rc::from("forge_msg"),
-            Value::Msg(sample_term_msg(
-                "did:ma:owner",
-                "did:ma:runtime#room",
-                Value::list(vec![Value::symbol(":forge"), ctx]),
-            )),
-        );
-
-        eval_all("(on-message forge_msg)", &env).unwrap();
+        let ctx = forge_ctx(&env);
+        send_forge(&env, ctx);
 
         assert_eq!(
             eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
