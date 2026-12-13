@@ -1297,7 +1297,7 @@
            "attestation location is not the intent source")
           (else #f))))
 
-(define (user-ctx-proof-error proof intent-p now)
+(define (user-ctx-proof-error proof intent-p now expected-location)
   (cond ((not (map? proof))
          "approval proof is invalid")
         ((not (traversal-fresh? (statement-int proof "expiresAt") now))
@@ -1306,6 +1306,9 @@
          "user ctx subject is not the traveller")
         ((not (is-did-url? (statement-text proof "location")))
          "user ctx has no location")
+        ((and expected-location
+              (not (equal? (statement-text proof "location") expected-location)))
+         "user ctx location is not this room")
         (else #f)))
 
 (define (traverse-house)

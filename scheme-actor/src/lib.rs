@@ -299,7 +299,7 @@ mod tests {
         eval_all(include_str!("../node.ma"), &env).unwrap();
         eval_all(include_str!("../../actors/passage.ma"), &env).unwrap();
         eval_all(
-            "(define (ma-send! target term) #f) (define (ma-reply! msg term) #f) (define (ma-save-state!) #f) (define (ma-end) (set-prop! \"ended\" \"yes\"))",
+            "(define (ma-send! target term) #f) (define (ma-reply! msg term) #f) (define (ma-save-state!) #f) (define (ma-end) (set-prop! \"ended\" \"yes\")) (define (ma-random n) 42)",
             &env,
         )
         .unwrap();
@@ -5561,6 +5561,199 @@ mod tests {
         assert_eq!(
             eval_str("(exit-target \"south\")", &env),
             "did:ma:runtime#south-exit"
+        );
+    }
+
+    #[test]
+    fn passage_uses_house_for_a_direct_intent() {
+        let env = exit_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#passage-x".to_string());
+        crate::state::set_config(config);
+        eval_all(
+            r#"
+            (set-prop! "endpoints" (list "did:ma:runtime#room-a" "did:ma:runtime#room-b"))
+            (set-prop! "ctx" (make-map "runtime" "did:ma:runtime"
+                                        "root" "did:ma:runtime#root"
+                                        "entrance" "did:ma:runtime#concourse"
+                                        "house" "did:ma:runtime#house"
+                                        "rev" 1))
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        eval_all("(set! mock-signer \"did:ma:alice\")", &env).unwrap();
+        env.define(
+            Rc::from("intent"),
+            eval_all(
+                r#"
+                (sign (make-map "intent" "traverse"
+                                "did" "did:ma:alice"
+                                "source" "did:ma:runtime#room-a"
+                                "passage" "did:ma:runtime#passage-x"
+                                "traverseId" "t1"
+                                "issuedAt" 0
+                                "expiresAt" 9999999999))
+                "#,
+                &env,
+            )
+            .unwrap(),
+        );
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:alice",
+                "did:ma:runtime#passage-x",
+                Value::list(vec![
+                    Value::symbol(":traverse"),
+                    eval_all("intent", &env).unwrap(),
+                ]),
+            )),
+        );
+        eval_all("(on-message msg)", &env).unwrap();
+
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:1\")", &env),
+            "did:ma:runtime#house"
+        );
+        assert_eq!(
+            eval_all("(car (get-prop \"sent-term:1\"))", &env).unwrap(),
+            Value::symbol(":traverse-ctx")
+        );
+
+        eval_all("(set! mock-signer \"did:ma:runtime#house\")", &env).unwrap();
+        env.define(
+            Rc::from("user"),
+            eval_all(
+                r#"
+                (sign (make-map "subject" "did:ma:alice"
+                                "location" "did:ma:runtime#room-a"
+                                "child" (make-map "actor" "did:ma:alice"
+                                                  "parent" "did:ma:runtime#room-a"
+                                                  "kind" "h00man"
+                                                  "protocol" "/ma/agent/0.0.1")
+                                "attributes" (make-map "mana" 200)
+                                "checkedAt" 0
+                                "expiresAt" 9999999999
+                                "intent" intent))
+                "#,
+                &env,
+            )
+            .unwrap(),
+        );
+        eval_all("(set! mock-signer \"did:ma:runtime#passage-x\")", &env).unwrap();
+        env.define(
+            Rc::from("reply"),
+            Value::Msg(sample_term_msg(
+                "did:ma:runtime#house",
+                "did:ma:runtime#passage-x",
+                Value::list(vec![Value::symbol(":ok"), eval_all("user", &env).unwrap()]),
+            )),
+        );
+        eval_all("(on-message reply)", &env).unwrap();
+
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:2\")", &env),
+            "did:ma:runtime#room-b"
+        );
+        assert_eq!(
+            eval_all("(car (get-prop \"sent-term:2\"))", &env).unwrap(),
+            Value::symbol(":enter")
+        );
+        assert!(eval_bool(
+            "(equal? (record-state (record-ref \"did:ma:alice\")) \"pending\")",
+            &env
+        ));
+
+        // Room B redirects to room C, and C's commit completes the traversal.
+        eval_all(
+            "(define approval (car (cdr (get-prop \"sent-term:2\"))))",
+            &env,
+        )
+        .unwrap();
+        eval_all("(set! mock-signer \"did:ma:runtime#room-b\")", &env).unwrap();
+        env.define(
+            Rc::from("redirect"),
+            eval_all(
+                r#"
+                (sign (make-map "redirect" "traverse"
+                                "approval" approval
+                                "destination" "did:ma:runtime#room-c"
+                                "checkedAt" 0
+                                "expiresAt" 9999999999))
+                "#,
+                &env,
+            )
+            .unwrap(),
+        );
+        env.define(
+            Rc::from("redirect-msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:runtime#room-b",
+                "did:ma:runtime#passage-x",
+                Value::list(vec![
+                    Value::symbol(":redirect"),
+                    eval_all("redirect", &env).unwrap(),
+                ]),
+            )),
+        );
+        eval_all("(on-message redirect-msg)", &env).unwrap();
+
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:3\")", &env),
+            "did:ma:runtime#room-c"
+        );
+
+        eval_all("(set! mock-signer \"did:ma:runtime#room-c\")", &env).unwrap();
+        env.define(
+            Rc::from("commit"),
+            eval_all(
+                r#"
+                (sign (make-map "commit" "traverse"
+                                "approval" approval
+                                "redirect" redirect
+                                "ctx" (make-map "actor" "did:ma:alice"
+                                                 "parent" "did:ma:runtime#room-c"
+                                                 "kind" "h00man"
+                                                 "protocol" "/ma/agent/0.0.1"
+                                                 "rev" 1)
+                                "committedAt" 0))
+                "#,
+                &env,
+            )
+            .unwrap(),
+        );
+        env.define(
+            Rc::from("commit-msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:runtime#room-c",
+                "did:ma:runtime#passage-x",
+                Value::list(vec![
+                    Value::symbol(":ok"),
+                    eval_all("commit", &env).unwrap(),
+                ]),
+            )),
+        );
+        eval_all("(on-message commit-msg)", &env).unwrap();
+
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:4\")", &env),
+            "did:ma:runtime#room-a"
+        );
+        assert_eq!(
+            eval_all("(car (get-prop \"sent-term:4\"))", &env).unwrap(),
+            Value::symbol(":leave")
+        );
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:5\")", &env),
+            "did:ma:alice"
+        );
+        assert_eq!(
+            eval_all("(car (get-prop \"sent-term:5\"))", &env).unwrap(),
+            Value::symbol(":child")
         );
     }
 
