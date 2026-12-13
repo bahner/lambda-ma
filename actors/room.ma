@@ -1945,15 +1945,18 @@
 (define (fill-broadcast-valid? msg broadcast)
   (let* ((statement (signed-statement broadcast))
          (p (statement-payload statement))
+         (passage (ctx-text p "passage"))
          (request (if (map? p) (map-ref p "request" #f) #f))
          (req (if (bytes? request) (signed-statement request) #f))
          (rp (statement-payload req)))
     (and (map? statement)
+         (is-did-url? passage)
+         (equal? (statement-issuer statement) passage)
          (equal? (ctx-text p "fill") "passage")
          (bytes? request)
          (map? req)
          (equal? (ctx-text rp "fill") "passage")
-         (equal? (ctx-text rp "passage") (ctx-text p "passage"))
+         (equal? (ctx-text rp "passage") passage)
          (equal? (statement-issuer req) (msg-from msg)))))
 
 (define (handle-fill-broadcast! msg broadcast)
@@ -1962,14 +1965,15 @@
          (passage (ctx-text p "passage")))
     (if (not (fill-broadcast-valid? msg broadcast))
         (reply-error msg "invalid fill broadcast")
-        (let loop ((names (exit-names-for passage)))
-          (if (null? names)
-              #f
-              (begin
-                (unregister-exit! (car names))
-                (loop (cdr names)))))
-        (notify-passage-endpoint! passage "remove")
-        #f)))
+        (begin
+          (let loop ((names (exit-names-for passage)))
+            (if (null? names)
+                #f
+                (begin
+                  (unregister-exit! (car names))
+                  (loop (cdr names)))))
+          (notify-passage-endpoint! passage "remove")
+          #f))))
 
 (define (handle-local-fill! msg direction)
   (let* ((did (owner))

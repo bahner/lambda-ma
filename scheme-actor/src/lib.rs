@@ -5725,6 +5725,79 @@ mod tests {
     }
 
     #[test]
+    fn room_accepts_a_fill_broadcast_only_from_the_named_passage() {
+        let env = room_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#room".to_string());
+        crate::state::set_config(config);
+        eval_all("(set-prop! \"owner\" \"did:ma:owner\")", &env).unwrap();
+        remember_exit(&env, "did:ma:runtime#north-exit", "north");
+
+        eval_all("(set! mock-signer \"did:ma:owner\")", &env).unwrap();
+        env.define(
+            Rc::from("request"),
+            eval_all(
+                "(sign (make-map \"fill\" \"passage\" \"passage\" \"did:ma:runtime#north-exit\" \"requestedAt\" 0 \"expiresAt\" 9999999999))",
+                &env,
+            )
+            .unwrap(),
+        );
+
+        // A broadcast signed by anyone but the named passage is ignored.
+        eval_all("(set! mock-signer \"did:ma:runtime#intruder\")", &env).unwrap();
+        env.define(
+            Rc::from("forged"),
+            eval_all(
+                "(sign (make-map \"fill\" \"passage\" \"passage\" \"did:ma:runtime#north-exit\" \"request\" request))",
+                &env,
+            )
+            .unwrap(),
+        );
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:owner",
+                "did:ma:runtime#room",
+                Value::list(vec![
+                    Value::symbol(":fill"),
+                    eval_all("forged", &env).unwrap(),
+                ]),
+            )),
+        );
+        eval_all("(on-message msg)", &env).unwrap();
+        assert_eq!(
+            eval_str("(exit-target \"north\")", &env),
+            "did:ma:runtime#north-exit"
+        );
+
+        // The passage's own broadcast removes every local name for it.
+        eval_all("(set! mock-signer \"did:ma:runtime#north-exit\")", &env).unwrap();
+        env.define(
+            Rc::from("valid"),
+            eval_all(
+                "(sign (make-map \"fill\" \"passage\" \"passage\" \"did:ma:runtime#north-exit\" \"request\" request))",
+                &env,
+            )
+            .unwrap(),
+        );
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:owner",
+                "did:ma:runtime#room",
+                Value::list(vec![
+                    Value::symbol(":fill"),
+                    eval_all("valid", &env).unwrap(),
+                ]),
+            )),
+        );
+        eval_all("(on-message msg)", &env).unwrap();
+        assert!(eval_bool("(not (exit-target \"north\"))", &env));
+    }
+
+    #[test]
     fn room_remembers_named_dig_target_for_idempotency() {
         let env = room_env();
         remember_exit(&env, "did:ma:runtime#door-exit", "dør");
