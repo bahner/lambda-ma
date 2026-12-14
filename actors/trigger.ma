@@ -457,10 +457,6 @@
   (or (null? words)
       (and (valid-part? (car words)) (valid-text? (cdr words)))))
 
-(define (valid-parts? parts)
-  (or (null? parts)
-      (and (valid-part? (car parts)) (valid-parts? (cdr parts)))))
-
 ; A symbol that starts with ':' (a verb atom) — the only symbol kind with a
 ; CBOR representation (§6). Rules are persisted via ma-save-state!, so a bare
 ; symbol such as `every` or `lock` can never be stored.

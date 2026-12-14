@@ -773,13 +773,6 @@
           (else
            (loop (cdr ctxs) acc)))))
 
-(define (child-actors-by-kind kind)
-  (let loop ((ctxs (child-ctxs-by-kind kind)) (acc '()))
-    (if (null? ctxs)
-        (reverse acc)
-        (loop (cdr ctxs)
-              (cons (canonical-actor (ctx-text (car ctxs) "actor")) acc)))))
-
 (define (child-label ctx)
   (let ((nick (ctx-text ctx "nick"))
         (name (ctx-text ctx "name"))
@@ -1170,19 +1163,26 @@
 (define (statement-payload statement)
   (if (map? statement) (map-ref statement "payload" #f) #f))
 
+; Statement payload access is #f-safe: an unparsed or malformed statement
+; (which is #f) yields the same #f default as a missing key.
+(define (statement-value statement key)
+  (let ((p (statement-payload statement)))
+    (if (map? p) (map-ref p key #f) #f)))
+
 (define (statement-text statement key)
-  (ctx-text (statement-payload statement) key))
+  (let ((value (statement-value statement key)))
+    (if (string? value) value #f)))
 
 (define (statement-int statement key)
-  (let ((value (map-ref (statement-payload statement) key #f)))
+  (let ((value (statement-value statement key)))
     (if (number? value) value #f)))
 
 (define (statement-bytes statement key)
-  (let ((value (map-ref (statement-payload statement) key #f)))
+  (let ((value (statement-value statement key)))
     (if (bytes? value) value #f)))
 
 (define (statement-map statement key)
-  (let ((value (map-ref (statement-payload statement) key #f)))
+  (let ((value (statement-value statement key)))
     (if (map? value) value #f)))
 
 (define (traversal-now msg)
@@ -1276,14 +1276,24 @@
               #f))
         #f)))
 
-(define (traverse-intent-valid? statement expected-did expected-passage expected-source)
-  (let ((p (statement-payload statement)))
-    (and (map? p)
-         (equal? (statement-issuer statement) expected-did)
-         (equal? (ctx-text p "did") expected-did)
-         (equal? (ctx-text p "passage") expected-passage)
-         (or (not (non-empty-string? expected-source))
-             (equal? (ctx-text p "source") expected-source)))))
+; An approval carries exactly one proof: a house's user ctx or the source
+; room's attestation. Return the verified proof statement, or #f.
+(define (approval-proof approval)
+  (let ((p (statement-payload approval)))
+    (if (map? p)
+        (let ((user (map-ref p "user" #f)))
+          (if (bytes? user)
+              (traverse-user-ctx-statement user)
+              (traverse-attestation-statement (map-ref p "attestation" #f))))
+        #f)))
+
+; The verified traveller intent embedded in a proof (an attestation or a
+; house's user ctx), or #f.
+(define (proof-intent proof)
+  (let ((intent-bytes (statement-bytes proof "intent")))
+    (if (bytes? intent-bytes)
+        (traverse-intent-statement intent-bytes)
+        #f)))
 
 ; Proof checks shared by any room that accepts a passage approval. Each
 ; returns #f when the proof is usable, else an error text.
@@ -1314,6 +1324,11 @@
 (define (traverse-house)
   (let ((ctx (stored-runtime-ctx)))
     (if (map? ctx) (ctx-text ctx "house") "")))
+
+; The house named by an attestation, else the runtime's configured house.
+(define (traversal-house statement)
+  (let ((house (statement-text statement "house")))
+    (if (non-empty-string? house) house (traverse-house))))
 
 (define (next-child-rev actor)
   (+ 1 (let ((ctx (child-ctx actor)))

@@ -26,9 +26,6 @@
     (remember-child! ctx)
     (ma-save-state!)))
 
-(define (remove-claim! actor)
-  (forget-child! actor))
-
 ; Kind lists are the single place presence kinds are classified. h00man is
 ; the direct-DID human presence kind; runtime agents keep "agent". `who?` is
 ; the h00man-only view — the people one can meaningfully talk to.
@@ -91,14 +88,6 @@
     (cond ((null? matches) #f)
           ((null? (cdr matches)) (car matches))
           (else :ambiguous))))
-
-; Container take defaults to the carrier unless a valid parent override is supplied.
-(define (take-carrier-parent take-args carrier)
-  (let ((candidate (if (or (null? take-args) (null? (cdr take-args))) #f (car (cdr take-args)))))
-    (if (and (non-empty-string? candidate)
-             (or (is-did-url? candidate) (local-actor-ref? candidate)))
-        (canonical-actor candidate)
-        (canonical-actor carrier))))
 
 ; Human token lookup crosses exits, things, containers, and occupants.
 (define (occupant-did-lines)
@@ -172,16 +161,6 @@
 (define (room-description)
   (let ((description (get-prop "description")))
     (if description description "“This is the Construct. It's our loading program. We can load anything... From clothing to equipment, weapons, training simulations; anything we need.”")))
-
-(define (room-text)
-  (string-append
-    (room-name) "\n"
-    (room-description) "\n"
-    (occupants-text) "\n"
-    (token-list-text "Things" (thing-token-names)) "\n"
-    (exits-text)))
-
-(define (arrival-text) (room-name))
 
 (define (room-ctx-rev)
   (let ((value (get-prop "ctx:rev")))
@@ -426,9 +405,6 @@
 (define (room-url)
   (canonical-actor (self)))
 
-(define (traversal-room-visible? ctx)
-  (if (map? ctx) (room-child-visible? ctx) #f))
-
 (define (sign-traversal-attestation! intent-bytes child now)
   (let* ((house (traverse-house))
          (base (make-map "location" (room-url)
@@ -496,20 +472,13 @@
 ; remove the traveller. The approval carries the proof and the original intent.
 (define (handle-traversal-approval-leave! msg approval-bytes)
   (let* ((approval (traverse-approval-statement approval-bytes))
-         (p (statement-payload approval))
-         (attestation-bytes (map-ref p "attestation" #f))
-         (user-bytes (map-ref p "user" #f))
-         (proof (if (bytes? attestation-bytes)
-                    (traverse-attestation-statement attestation-bytes)
-                    (traverse-user-ctx-statement user-bytes)))
-         (pp (statement-payload proof))
-         (intent-bytes (if (map? pp) (map-ref pp "intent" #f) #f))
-         (intent (if (bytes? intent-bytes)
-                     (traverse-intent-statement intent-bytes)
-                     #f))
+         (attestation-bytes (statement-bytes approval "attestation"))
+         (user-bytes (statement-bytes approval "user"))
+         (proof (approval-proof approval))
+         (intent (proof-intent proof))
          (ip (statement-payload intent))
-         (did (ctx-text ip "did"))
-         (child (if (map? pp) (map-ref pp "child" #f) #f))
+         (did (statement-text intent "did"))
+         (child (statement-map proof "child"))
          (now (traversal-now msg)))
     (cond ((not (map? approval))
            (reply-error msg "invalid traversal approval"))
@@ -517,7 +486,7 @@
            (reply-error msg "approval must be signed by the passage"))
           ((not (registered-exit? (msg-from msg)))
            (reply-error msg "only a registered passage may remove a traveller"))
-          ((not (traversal-fresh? (map-ref p "expiresAt" #f) now))
+          ((not (traversal-fresh? (statement-int approval "expiresAt") now))
            (reply-error msg "approval has expired"))
           ((not (map? proof))
            (reply-error msg "approval proof is invalid"))
@@ -571,26 +540,19 @@
 
 (define (traversal-room-enter! msg approval-bytes redirect-bytes)
   (let* ((approval (traverse-approval-statement approval-bytes))
-         (p (statement-payload approval))
-         (destination (ctx-text p "destination"))
-         (attestation-bytes (map-ref p "attestation" #f))
-         (user-bytes (map-ref p "user" #f))
-         (proof (if (bytes? user-bytes)
-                    (traverse-user-ctx-statement user-bytes)
-                    (traverse-attestation-statement attestation-bytes)))
+         (destination (statement-text approval "destination"))
+         (attestation-bytes (statement-bytes approval "attestation"))
+         (user-bytes (statement-bytes approval "user"))
+         (proof (approval-proof approval))
          (pp (statement-payload proof))
-         (intent-bytes (if (map? pp) (map-ref pp "intent" #f) #f))
-         (intent (if (bytes? intent-bytes)
-                     (traverse-intent-statement intent-bytes)
-                     #f))
+         (intent (proof-intent proof))
          (ip (statement-payload intent))
-         (did (ctx-text ip "did"))
+         (did (statement-text intent "did"))
          (now (traversal-now msg))
-         (nonce (ctx-text p "nonce"))
+         (nonce (statement-text approval "nonce"))
          (redirect (if (bytes? redirect-bytes)
                        (traverse-redirect-statement redirect-bytes)
                        #f))
-         (rp (statement-payload redirect))
          (existing (claim-ctx did))
          (user-problem (if (bytes? user-bytes)
                            (user-ctx-proof-error proof ip now #f)
@@ -602,7 +564,7 @@
            (reply-error msg "invalid traversal approval"))
           ((not (equal? (statement-issuer approval) (msg-from msg)))
            (reply-error msg "approval must be signed by the passage"))
-          ((not (traversal-fresh? (map-ref p "expiresAt" #f) now))
+          ((not (traversal-fresh? (statement-int approval "expiresAt") now))
            (reply-error msg "approval has expired"))
           ((not (map? proof))
            (reply-error msg "approval proof is invalid"))
@@ -616,7 +578,7 @@
            (reply-error msg "intent passage does not match the sender"))
           ((not (traversal-fresh? (map-ref ip "expiresAt" #f) now))
            (reply-error msg "intent has expired"))
-          ((not (same-actor? (ctx-text (map-ref pp "child" #f) "actor") did))
+          ((not (same-actor? (ctx-text (statement-map proof "child") "actor") did))
            (reply-error msg "proof child does not belong to the traveller"))
           (user-problem
            (reply-error msg user-problem))
@@ -627,9 +589,9 @@
            (reply-error msg "redirect is invalid"))
           ((and (map? redirect)
                 (or (not (equal? (statement-issuer redirect) destination))
-                    (not (equal? (map-ref rp "approval" #f) approval-bytes))
-                    (not (equal? (ctx-text rp "destination") (room-url)))
-                    (not (traversal-fresh? (map-ref rp "expiresAt" #f) now))))
+                    (not (equal? (statement-bytes redirect "approval") approval-bytes))
+                    (not (equal? (statement-text redirect "destination") (room-url)))
+                    (not (traversal-fresh? (statement-int redirect "expiresAt") now))))
            (reply-error msg "redirect is not valid for this room"))
           ((and (not (bytes? redirect-bytes))
                 (not (equal? destination (room-url))))
@@ -668,38 +630,21 @@
 ; identifies this room and the embedded proof verifies.
 (define (traversal-approval-traveller approval-bytes)
   (let* ((approval (traverse-approval-statement approval-bytes))
-         (p (statement-payload approval))
-         (attestation-bytes (map-ref p "attestation" #f))
-         (user-bytes (map-ref p "user" #f))
-         (proof (if (bytes? user-bytes)
-                    (traverse-user-ctx-statement user-bytes)
-                    (traverse-attestation-statement attestation-bytes)))
-         (pp (statement-payload proof))
-         (intent-bytes (if (map? pp) (map-ref pp "intent" #f) #f))
-         (intent (if (bytes? intent-bytes)
-                     (traverse-intent-statement intent-bytes)
-                     #f)))
-    (ctx-text (statement-payload intent) "did")))
+         (intent (proof-intent (approval-proof approval))))
+    (statement-text intent "did")))
 
 (define (traversal-narration-authorised? approval-bytes redirect-bytes msg)
   (let* ((approval (traverse-approval-statement approval-bytes))
-         (p (statement-payload approval))
-         (attestation-bytes (map-ref p "attestation" #f))
-         (user-bytes (map-ref p "user" #f))
-         (proof (if (bytes? user-bytes)
-                    (traverse-user-ctx-statement user-bytes)
-                    (traverse-attestation-statement attestation-bytes)))
-         (pp (statement-payload proof))
+         (proof (approval-proof approval))
          (redirect (if (bytes? redirect-bytes)
                        (traverse-redirect-statement redirect-bytes)
-                       #f))
-         (rp (statement-payload redirect)))
+                       #f)))
     (and (map? approval)
          (equal? (statement-issuer approval) (msg-from msg))
-         (or (equal? (ctx-text p "destination") (room-url))
-             (equal? (ctx-text pp "location") (room-url))
+         (or (equal? (statement-text approval "destination") (room-url))
+             (equal? (statement-text proof "location") (room-url))
              (and (map? redirect)
-                  (equal? (ctx-text rp "destination") (room-url))))
+                  (equal? (statement-text redirect "destination") (room-url))))
          (map? proof))))
 
 
@@ -853,7 +798,6 @@
 
 (define (agent-kind? kind) (equal? kind "agent"))
 (define (thing-kind? kind) (equal? kind "thing"))
-(define (container-kind? kind) (equal? kind "container"))
 ; A h00man is a movable thing like any other — one shared object namespace.
 (define movable-kinds (list "agent" "thing" "container" "h00man"))
 (define (movable-kind? kind) (member-string? kind movable-kinds))
@@ -1033,18 +977,6 @@
                     (list :endpoint (room-url))))
       #f))
 
-; Drop every local name pointing at this exit (used when the exit ends or is
-; detached from one side).
-(define (drop-exit-ref! exit-did)
-  (let loop ((m (exits-map)) (changed #f))
-    (if (null? (map->alist m))
-        (if changed (broadcast-room-ctx!) #f)
-        (let* ((entry (car (map->alist m)))
-               (name (car entry))
-               (did (cdr entry)))
-          (if (same-actor? did exit-did)
-              (begin (set-exits! (map-delete m name)) (loop (map-delete m name) #t))
-              (loop m changed))))))
 
 ; True when this actor is one of the exits this room references. Used to gate
 ; relayed departures: only an exit we actually link to may remove a traveller.
@@ -1130,8 +1062,6 @@
 ; Ownership and room text mutation.
 (define (owner) (get-prop "owner"))
 (define (owned?) (if (owner) #t #f))
-(define (owner? did)
-  (equal? did (owner)))
 
 (define (valid-owner? value)
   (is-did-url? value))
@@ -1156,9 +1086,6 @@
 (define (reply-to-sender msg text)
   (ma-send! (canonical-actor (msg-from msg)) (list :print text)))
 
-(define (reply-text-ok msg text)
-  (reply-ok-with msg text))
-
 (define (reply-command-ok msg delegated text)
   (begin
     (if delegated (reply-to-sender msg text) #f)
@@ -1181,9 +1108,6 @@
       (or (member-entry? (msg-from msg) (occupants))
            (local-actor-caller? msg))))
 
-(define (caller-did args msg)
-  (if (delegated-call? args msg) (car args) (msg-from msg)))
-
 (define (command-args args msg)
   (if (delegated-call? args msg) (cdr args) args))
 
@@ -1192,27 +1116,12 @@
 
 (define (recycle-command-args args msg) args)
 
-(define (go-delegated-call? args msg)
-  (delegated-call? args msg))
-
-(define (go-caller-did args msg)
-  (msg-from msg))
-
-(define (go-command-args args msg)
-  (if (go-delegated-call? args msg) (cdr args) args))
-
-; Owner guard helpers keep user-facing failure text local to room policy.
-(define (reject-foreign-delegated-go? args msg)
-  (and (delegated-did-arg? args)
-       (not (go-delegated-call? args msg))))
-
 (define (require-valid-owner did msg thunk)
   (if (valid-owner? did)
       (thunk)
       (reply-error msg "Owner must be a DID.")))
 
-; Exit building keeps its historical messages; ownership transfer uses the
-; narrower helper below so :owner does not mention building exits.
+; Exit building keeps its historical messages.
 (define (require-owner msg thunk)
   (cond ((not (owned?))
          (reply-error msg "This room is unowned. Claim it before building here."))
@@ -1221,15 +1130,6 @@
    ((owner-message? msg) (thunk))
         (else
          (reply-error msg "Only this room's owner can build exits here."))))
-
-(define (require-owner-transfer msg thunk)
-  (cond ((not (owned?))
-         (reply-to-sender msg "This room is unowned. Claim it before transferring ownership."))
-   ((not (valid-owner? (owner)))
-    (reply-to-sender msg "Owner must be a DID."))
-   ((owner-message? msg) (thunk))
-        (else
-         (reply-to-sender msg "Only this room's owner can transfer ownership."))))
 
 ; The room's voice gate: the room owner, the runtime scheduler (for
 ; time-based narration), or the designated trigger actor (the `trigger` prop),

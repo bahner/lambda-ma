@@ -38,12 +38,6 @@
   (set-prop! "locked" (if value "true" "false"))
   (ma-save-state!))
 
-(define (set-locked-message! text)
-  (if (non-empty-string? text)
-      (set-prop! "locked-message" text)
-      #f)
-  (ma-save-state!))
-
 (define (closed?)
   (equal? (get-prop "closed") "true"))
 

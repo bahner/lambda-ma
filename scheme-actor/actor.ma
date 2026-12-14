@@ -128,10 +128,6 @@
            (same-actor? actor from))
           (else #f))))
 
-(define (presentation-did-authorised? did msg)
-  (and (non-empty-string? did)
-       (equal? did (msg-from msg))))
-
 (define (msg-from-owner? owner msg)
   (equal? (msg-from msg) owner))
 
