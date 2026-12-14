@@ -220,16 +220,6 @@ mod tests {
         env
     }
 
-    fn rms_env() -> Rc<Env> {
-        let env = agent_env();
-        let mut config = std::collections::HashMap::new();
-        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("started_at".to_string(), "0".to_string());
-        crate::state::set_config(config);
-        eval_all(include_str!("../../actors/rms.ma"), &env).unwrap();
-        env
-    }
-
     fn trigger_env() -> Rc<Env> {
         let env = node_env();
         eval_all(include_str!("../../actors/trigger.ma"), &env).unwrap();
@@ -1365,37 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn rms_fortune_speaks_in_room_with_silent_ack() {
-        let env = rms_env();
-        install_send_reply_recorders(&env);
-        env.define(
-            Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#rms")),
-        );
-
-        eval_all(
-            r#"
-            (set-prop! "parent" "did:ma:runtime#concourse")
-            ((find-method :fortune) '() msg)
-            "#,
-            &env,
-        )
-        .unwrap();
-
-        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
-        assert_eq!(
-            eval_str("(get-prop \"sent-target:1\")", &env),
-            "did:ma:runtime#concourse"
-        );
-        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 1);
-        assert_eq!(
-            eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
-            Value::symbol(":ok")
-        );
-    }
-
-    #[test]
-    fn specialised_agents_register_cmds() {
+    fn duck_agent_registers_its_cmds() {
         let duck = duck_env();
         install_send_reply_recorders(&duck);
         duck.define(
@@ -1416,29 +1376,6 @@ mod tests {
                     Value::symbol(":recycle"),
                     Value::symbol(":duck"),
                     Value::symbol(":quack"),
-                ])
-            ])
-        );
-
-        let rms = rms_env();
-        install_send_reply_recorders(&rms);
-        rms.define(
-            Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#rms")),
-        );
-        eval_all("((find-method :cmds?) '() msg)", &rms).unwrap();
-        assert_eq!(
-            eval_all("(get-prop \"reply-term:1\")", &rms).unwrap(),
-            Value::list(vec![
-                Value::symbol(":ok"),
-                Value::list(vec![
-                    Value::symbol(":wander"),
-                    Value::symbol(":claim"),
-                    Value::symbol(":take"),
-                    Value::symbol(":set-parent"),
-                    Value::symbol(":hold"),
-                    Value::symbol(":recycle"),
-                    Value::symbol(":fortune"),
                 ])
             ])
         );
@@ -2306,13 +2243,16 @@ mod tests {
         crate::state::set_config(config);
         env.define(
             Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:runtime#rms", "did:ma:runtime#old-room")),
+            Value::Msg(sample_msg(
+                "did:ma:runtime#guest",
+                "did:ma:runtime#old-room",
+            )),
         );
 
         eval_all(
             r#"
-            (set-label! "did:ma:runtime#rms" "rms")
-            (test-agent-claim! "did:ma:runtime#rms" "rms")
+            (set-label! "did:ma:runtime#guest" "guest")
+            (test-agent-claim! "did:ma:runtime#guest" "guest")
             (on-event :leave-occupant '() msg)
             "#,
             &env,
@@ -3196,22 +3136,6 @@ mod tests {
         assert_eq!(help.matches(":wander").count(), 1, "help was {help}");
         assert_eq!(help.matches(":quack").count(), 1, "help was {help}");
         assert!(help.contains(":duck"), "help was {help}");
-    }
-
-    #[test]
-    fn rms_help_appends_specific_verbs_to_the_shared_list() {
-        let env = rms_env();
-        install_send_reply_recorders(&env);
-        env.define(
-            Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:owner", "did:ma:runtime#rms")),
-        );
-
-        eval_all("((find-method :help) '() msg)", &env).unwrap();
-
-        let help = eval_str("(car (cdr (get-prop \"reply-term:1\")))", &env);
-        assert_eq!(help.matches(":wander").count(), 1, "help was {help}");
-        assert!(help.contains(":fortune"), "help was {help}");
     }
 
     #[test]
@@ -5294,7 +5218,7 @@ mod tests {
         install_send_reply_recorders(&env);
         let mut config = std::collections::HashMap::new();
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("self".to_string(), "did:ma:runtime#rms".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#agent".to_string());
         crate::state::set_config(config);
 
         eval_all(r#"(set-prop! "parent" "did:ma:runtime#father")"#, &env).unwrap();
@@ -5306,13 +5230,13 @@ mod tests {
                                     (map-set
                                         (map-set
                                             (map-set
-                                                (map-set (make-map) "actor" "did:ma:runtime#rms")
+                                                (map-set (make-map) "actor" "did:ma:runtime#agent")
                                                 "kind" "agent")
                                             "protocol" "/ma/scheme/agent/0.0.1")
                                         "parent" "did:ma:runtime#mother")
-                                    "name" "Richard Stallman")
-                                "nick" "rms")
-                            "description" "A roaming free software sage.")
+                                    "name" "Test Agent")
+                                "nick" "agent")
+                            "description" "A test agent.")
                         "#,
             &env,
         )
@@ -5322,7 +5246,7 @@ mod tests {
             Rc::from("forged_parent_msg"),
             Value::Msg(sample_term_msg(
                 "did:ma:runtime#stranger",
-                "did:ma:runtime#rms",
+                "did:ma:runtime#agent",
                 Value::list(vec![Value::symbol(":child"), parent_ctx]),
             )),
         );
@@ -5345,7 +5269,7 @@ mod tests {
         install_send_reply_recorders(&env);
         let mut config = std::collections::HashMap::new();
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
-        config.insert("self".to_string(), "did:ma:runtime#rms".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#agent".to_string());
         crate::state::set_config(config);
 
         eval_all(r#"(set-prop! "parent" "did:ma:runtime#father")"#, &env).unwrap();
@@ -5357,12 +5281,12 @@ mod tests {
                                                             (map-set
                                                                 (map-set
                                                                     (map-set
-                                                                        (map-set (make-map) "actor" "did:ma:runtime#rms")
+                                                                        (map-set (make-map) "actor" "did:ma:runtime#agent")
                                                                         "kind" "agent")
                                                                     "protocol" "/ma/scheme/agent/0.0.1")
                                                                 "parent" "did:ma:runtime#mother")
-                                                            "name" "Richard Stallman")
-                                                        "nick" "rms-on-tour")
+                                                            "name" "Test Agent")
+                                                        "nick" "agent-on-tour")
                                                     "description" "Travelling under a new parent.")
                         "#,
             &env,
@@ -5373,7 +5297,7 @@ mod tests {
             Rc::from("parent_msg"),
             Value::Msg(sample_term_msg(
                 "did:ma:runtime#mother",
-                "did:ma:runtime#rms",
+                "did:ma:runtime#agent",
                 Value::list(vec![Value::symbol(":child"), parent_ctx]),
             )),
         );
@@ -5381,7 +5305,7 @@ mod tests {
         eval_all("(on-message parent_msg)", &env).unwrap();
 
         assert_eq!(eval_str("(node-parent)", &env), "did:ma:runtime#mother");
-        assert_eq!(eval_str("(nick)", &env), "rms-on-tour");
+        assert_eq!(eval_str("(nick)", &env), "agent-on-tour");
         assert_eq!(
             eval_str("(get-prop \"sent-target:1\")", &env),
             "did:ma:runtime#father"
@@ -5408,7 +5332,7 @@ mod tests {
         crate::state::set_config(config);
         env.define(
             Rc::from("msg"),
-            Value::Msg(sample_msg("did:ma:runtime#room", "did:ma:runtime#rms")),
+            Value::Msg(sample_msg("did:ma:runtime#room", "did:ma:runtime#agent")),
         );
 
         assert_eq!(

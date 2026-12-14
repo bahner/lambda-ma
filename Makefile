@@ -16,7 +16,7 @@ SCHEME_STATE_CID_FILE := $(CID_DIR)/scheme-state.cid
 SCHEME_NODE_CID_FILE := $(CID_DIR)/node.cid
 KINDS_CID_FILE := $(CID_DIR)/kinds.cid
 
-ACTORS := root room passage agent rms duck thing container trigger
+ACTORS := root room passage agent duck thing container trigger
 CID_FILES := $(ACTORS:%=$(CID_DIR)/%.cid)
 BOOTSTRAP_KIND_FILES := \
 	kinds/ma-scheme-actor.yaml \
@@ -92,7 +92,6 @@ $(OUT): lambda-ma.template.yaml Makefile $(BOOTSTRAP_KIND_FILES) $(SCHEME_ACTOR_
 	room_cid=$$(cat "$(CID_DIR)/room.cid"); \
 	passage_cid=$$(cat "$(CID_DIR)/passage.cid"); \
 	agent_cid=$$(cat "$(CID_DIR)/agent.cid"); \
-	rms_cid=$$(cat "$(CID_DIR)/rms.cid"); \
 	duck_cid=$$(cat "$(CID_DIR)/duck.cid"); \
 	thing_cid=$$(cat "$(CID_DIR)/thing.cid"); \
 	container_cid=$$(cat "$(CID_DIR)/container.cid"); \
@@ -111,7 +110,6 @@ $(OUT): lambda-ma.template.yaml Makefile $(BOOTSTRAP_KIND_FILES) $(SCHEME_ACTOR_
 	  -e "s|__ROOM_BEHAVIOUR_CID__|$$room_cid|g" \
 	  -e "s|__PASSAGE_BEHAVIOUR_CID__|$$passage_cid|g" \
 	  -e "s|__AGENT_BEHAVIOUR_CID__|$$agent_cid|g" \
-	  -e "s|__RMS_BEHAVIOUR_CID__|$$rms_cid|g" \
 	  -e "s|__DUCK_BEHAVIOUR_CID__|$$duck_cid|g" \
 	  -e "s|__THING_BEHAVIOUR_CID__|$$thing_cid|g" \
 	  -e "s|__CONTAINER_BEHAVIOUR_CID__|$$container_cid|g" \
