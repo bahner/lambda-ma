@@ -137,7 +137,7 @@ bootstrap: root-cid
 
 check: $(OUT)
 	@test -z "$$(grep -n '__[A-Z_]*__' "$(OUT)" || true)"
-	@test -z "$$(awk '/^[[:space:]]*"\/":[[:space:]]*$$/ { print NR \": \" $$0 }' "$(OUT)" || true)"
+	@test -z "$$(grep -nE '^[[:space:]]*"/":[[:space:]]*$$' "$(OUT)" || true)"
 
 show-cids: $(SCHEME_ACTOR_CID_FILE) $(SCHEME_STDLIB_CID_FILE) $(SCHEME_ACTOR_LIB_CID_FILE) $(SCHEME_STATE_CID_FILE) $(SCHEME_NODE_CID_FILE) $(CID_FILES)
 	@printf '%-14s %s\n' "scheme-actor" "$$(cat "$(SCHEME_ACTOR_CID_FILE)")"
