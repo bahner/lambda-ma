@@ -106,8 +106,16 @@ const CONTENT_TYPE_TERM: &str = "application/vnd.ma.term";
 pub fn install(env: &Rc<Env>) {
     env.define(Rc::from("ma-send!"), Value::Builtin("ma-send!", b_ma_send));
     env.define(
+        Rc::from("ma-send-as!"),
+        Value::Builtin("ma-send-as!", b_ma_send_as),
+    );
+    env.define(
         Rc::from("ma-reply!"),
         Value::Builtin("ma-reply!", b_ma_reply),
+    );
+    env.define(
+        Rc::from("ma-reply-as!"),
+        Value::Builtin("ma-reply-as!", b_ma_reply_as),
     );
     env.define(
         Rc::from("ma-save-state!"),
@@ -126,7 +134,11 @@ pub fn install(env: &Rc<Env>) {
 }
 
 pub fn reply_to(msg: &crate::msg::MsgRecord, term: &Value) -> EvalResult<()> {
-    let input = encode_reply_request(msg, term)?;
+    reply_to_as(msg, term, None)
+}
+
+fn reply_to_as(msg: &crate::msg::MsgRecord, term: &Value, sender: Option<&str>) -> EvalResult<()> {
+    let input = encode_reply_request(msg, term, sender)?;
     host::reply(&input).map_err(|e| EvalError::new(format!("ma-reply!: {e}")))
 }
 
@@ -196,8 +208,27 @@ fn b_ma_send(args: &[Value]) -> EvalResult<Value> {
         )));
     };
 
-    let input = encode_send_envelope(target, term)?;
+    let input = encode_send_envelope(target, term, None)?;
     host::send(&input).map_err(|e| EvalError::new(format!("ma-send!: {e}")))?;
+    Ok(Value::Nil)
+}
+
+fn b_ma_send_as(args: &[Value]) -> EvalResult<Value> {
+    let [target, term, sender] = args else {
+        return Err(EvalError::new(format!(
+            "ma-send-as!: expected exactly 3 arguments (target term sender), got {}",
+            args.len()
+        )));
+    };
+    let Value::Str(target) = target else {
+        return Err(EvalError::new(format!(
+            "ma-send-as!: target must be a string, found {}",
+            target.type_name()
+        )));
+    };
+    let sender = as_non_empty_string("ma-send-as!", "sender", sender)?;
+    let input = encode_send_envelope(target, term, Some(&sender))?;
+    host::send(&input).map_err(|e| EvalError::new(format!("ma-send-as!: {e}")))?;
     Ok(Value::Nil)
 }
 
@@ -217,6 +248,34 @@ fn b_ma_reply(args: &[Value]) -> EvalResult<Value> {
 
     reply_to(msg, term)?;
     Ok(Value::Nil)
+}
+
+fn b_ma_reply_as(args: &[Value]) -> EvalResult<Value> {
+    let [msg, term, sender] = args else {
+        return Err(EvalError::new(format!(
+            "ma-reply-as!: expected exactly 3 arguments (msg term sender), got {}",
+            args.len()
+        )));
+    };
+    let Value::Msg(msg) = msg else {
+        return Err(EvalError::new(format!(
+            "ma-reply-as!: first argument must be a msg record, found {}",
+            msg.type_name()
+        )));
+    };
+    let sender = as_non_empty_string("ma-reply-as!", "sender", sender)?;
+    reply_to_as(msg, term, Some(&sender))?;
+    Ok(Value::Nil)
+}
+
+fn as_non_empty_string(name: &str, argname: &str, value: &Value) -> EvalResult<String> {
+    match value {
+        Value::Str(text) if !text.is_empty() => Ok(text.to_string()),
+        other => Err(EvalError::new(format!(
+            "{name}: {argname} must be a non-empty string, found {}",
+            other.type_name()
+        ))),
+    }
 }
 
 fn b_ma_save_state(args: &[Value]) -> EvalResult<Value> {
@@ -250,9 +309,9 @@ fn b_ma_set_behaviour(args: &[Value]) -> EvalResult<Value> {
     Ok(Value::Nil)
 }
 
-fn encode_send_envelope(target: &str, term: &Value) -> EvalResult<Vec<u8>> {
+fn encode_send_envelope(target: &str, term: &Value, sender: Option<&str>) -> EvalResult<Vec<u8>> {
     let content = crate::cbor::encode(term)?;
-    encode_cbor(&Cbor::Map(vec![
+    let mut entries = vec![
         (Cbor::Text("to".to_string()), Cbor::Text(target.to_string())),
         (
             Cbor::Text("content_type".to_string()),
@@ -260,12 +319,23 @@ fn encode_send_envelope(target: &str, term: &Value) -> EvalResult<Vec<u8>> {
         ),
         (Cbor::Text("content".to_string()), Cbor::Bytes(content)),
         (Cbor::Text("reply_to".to_string()), Cbor::Null),
-    ]))
+    ];
+    if let Some(sender) = sender {
+        entries.push((
+            Cbor::Text("sender".to_string()),
+            Cbor::Text(sender.to_string()),
+        ));
+    }
+    encode_cbor(&Cbor::Map(entries))
 }
 
-fn encode_reply_request(msg: &crate::msg::MsgRecord, term: &Value) -> EvalResult<Vec<u8>> {
+fn encode_reply_request(
+    msg: &crate::msg::MsgRecord,
+    term: &Value,
+    sender: Option<&str>,
+) -> EvalResult<Vec<u8>> {
     let content = crate::cbor::encode(term)?;
-    encode_cbor(&Cbor::Map(vec![
+    let mut entries = vec![
         (
             Cbor::Text("msg".to_string()),
             Cbor::Map(vec![
@@ -278,7 +348,14 @@ fn encode_reply_request(msg: &crate::msg::MsgRecord, term: &Value) -> EvalResult
             Cbor::Text(CONTENT_TYPE_TERM.to_string()),
         ),
         (Cbor::Text("content".to_string()), Cbor::Bytes(content)),
-    ]))
+    ];
+    if let Some(sender) = sender {
+        entries.push((
+            Cbor::Text("sender".to_string()),
+            Cbor::Text(sender.to_string()),
+        ));
+    }
+    encode_cbor(&Cbor::Map(entries))
 }
 
 fn encode_cbor(value: &Cbor) -> EvalResult<Vec<u8>> {
@@ -341,7 +418,7 @@ mod tests {
 
     #[test]
     fn send_envelope_matches_runtime_shape() {
-        let bytes = encode_send_envelope("did:ma:bob#room", &Value::symbol(":wave")).unwrap();
+        let bytes = encode_send_envelope("did:ma:bob#room", &Value::symbol(":wave"), None).unwrap();
         let Cbor::Map(map) = decode(&bytes) else {
             panic!("expected map");
         };
@@ -365,9 +442,27 @@ mod tests {
     }
 
     #[test]
-    fn reply_request_uses_minimal_msg_ref() {
+    fn send_envelope_with_sender_carries_sender_fragment() {
         let bytes =
-            encode_reply_request(&sample_msg(), &Value::list(vec![Value::symbol(":ok")])).unwrap();
+            encode_send_envelope("did:ma:bob#room", &Value::symbol(":wave"), Some("gold-7"))
+                .unwrap();
+        let Cbor::Map(map) = decode(&bytes) else {
+            panic!("expected map");
+        };
+        assert_eq!(
+            map_get(&map, "sender"),
+            Some(&Cbor::Text("gold-7".to_string()))
+        );
+    }
+
+    #[test]
+    fn reply_request_uses_minimal_msg_ref() {
+        let bytes = encode_reply_request(
+            &sample_msg(),
+            &Value::list(vec![Value::symbol(":ok")]),
+            None,
+        )
+        .unwrap();
         let Cbor::Map(map) = decode(&bytes) else {
             panic!("expected map");
         };
@@ -383,6 +478,43 @@ mod tests {
         assert_eq!(
             map_get(&map, "content_type"),
             Some(&Cbor::Text(CONTENT_TYPE_TERM.to_string()))
+        );
+        assert_eq!(map_get(&map, "sender"), None);
+    }
+
+    #[test]
+    fn reply_request_with_sender_carries_sender_fragment() {
+        let bytes =
+            encode_reply_request(&sample_msg(), &Value::symbol(":ok"), Some("gold-7")).unwrap();
+        let Cbor::Map(map) = decode(&bytes) else {
+            panic!("expected map");
+        };
+        assert_eq!(
+            map_get(&map, "sender"),
+            Some(&Cbor::Text("gold-7".to_string()))
+        );
+    }
+
+    #[test]
+    fn send_as_and_reply_as_validate_their_sender() {
+        let env = Env::new_root();
+        crate::state::install(&env);
+        install(&env);
+
+        let err =
+            crate::eval_all("(ma-send-as! \"did:ma:bob#room\" :ping \"\")", &env).unwrap_err();
+        assert!(
+            err.0.contains("sender must be a non-empty string"),
+            "{}",
+            err.0
+        );
+        let err = crate::eval_all("(ma-send-as! \"did:ma:bob#room\" :ping)", &env).unwrap_err();
+        assert!(err.0.contains("expected exactly 3 arguments"), "{}", err.0);
+        let err = crate::eval_all("(ma-reply-as! 42 :pong \"gold-7\")", &env).unwrap_err();
+        assert!(
+            err.0.contains("first argument must be a msg record"),
+            "{}",
+            err.0
         );
     }
 

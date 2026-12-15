@@ -171,6 +171,83 @@ such as `give <object> to <person>` may distribute that full claim command in
 an ordinary text message, but no runtime actor changes ownership merely because
 an offer was sent.
 
+## Faucets and virtual items
+
+`/ma/faucet/0.0.1` extends `/ma/thing/0.0.1`. The faucet class entity reports
+protocol `/ma/faucet/0.0.1` and kind `thing` so rooms admit it as a movable
+thing. A faucet entity is a routing host: its entity `attributes.routing` declares a prefix such as `gold-`, and
+the same string must be stored in the class `prefix` prop (runtime attributes
+are not injected into plugin config). Configure the class with `:prop`:
+`prefix`, `name`, `nick`, `description`, and `owner` as appropriate. Without a
+prefix, `:mint` refuses.
+
+Items are virtual members of the host: fragment `<prefix><id>` with address
+`did:ma:<runtime>#<prefix><id>`. They have no `EntityNode`, mailbox or state of
+their own. Each item presents itself as a `/ma/thing/0.0.1` node in the parent's
+`children` map, so rooms, containers, and holders treat it like any other
+thing. The faucet's `items` prop holds the host's placement records (`parent`,
+`pending-parent`, `here`, `parent-ctx`) and is protected from `:prop`. That
+registry is host state, not a parallel child collection; the parent's
+`children` map remains the sole authoritative relationship.
+
+Container `:contents?` prunes dead local actors with `ma_entity_exists?`. It is
+routing-aware in runtime v0.7.13 and newer, so a loaded faucet host keeps its
+virtual items from being pruned as absent entities.
+
+Class verbs:
+
+| Verb | Result |
+| --- | --- |
+| `:mint` | Creates one item, records `pending-parent = msg.from`, announces `:parent` as the item, and replies `[:ok, <item-did-url>]`. Owner-only once the faucet is claimed; unowned faucets accept any caller. |
+| `:items?` | Replies with a map from item DID-URL to its current thing ctx. |
+| `:prefix?` | Replies with the configured prefix. |
+
+Inherited thing/node verbs (`:owner`, `:claim`, `:prop`, `:look`, `:hold`,
+`:recycle`, …) address the faucet class entity itself. Every item shares the
+class `name`, `nick`, and `description`; item-targeted `:look`, `:about`,
+`:name?`, `:nick?`, `:description?` return those class values. Items are not
+ownable: item-targeted `:owner`, `:owner?`, `:claim`, `:prop`, `:behaviour`,
+`:set-recovery-secret`, `:ctx`, and `:children?` reply with an error directing
+the caller to the class.
+
+An item ctx has `actor` (item DID-URL), `kind: "thing"`,
+`protocol: "/ma/thing/0.0.1"`, `parent`, the class `name`/`nick`/`description`,
+class `visible`, `fixed: #f`, and `here`. Items support the normal thing
+handshake and transfer verbs, dispatched by `msg.to` and answered as the item:
+
+| Verb | Result |
+| --- | --- |
+| `:parent` | Query without args returns the item parent; with a ctx is refused because items have no children. |
+| `:child <ctx>` | Refreshes `parent-ctx` from the committed parent, or commits a pending parent, syncs `here` when the parent is a room, and notifies the old parent. |
+| `:here <room>` | Parent-only room location cascade. |
+| `:where?`, `:parent?`, `:look`, `:about`, `:name?`, `:nick?`, `:description?` | Presentation and placement queries. |
+| `:hold` | Same-room gate from the cached room `parent-ctx` children; proposes the caller as parent. |
+| `:set-parent <parent> [ctx-map]` | Current-parent/owner/root relocation; optional ctx-map follows the node shape. |
+| `:put` | Avatar-initiated put relay, or root-relayed put-ctx that proposes the container. |
+| `:take <take-ctx>` | Root-relayed take from the current container; proposes the requestor as holder. |
+| `:recycle` | Faucet-owner only (directly or via a room relay); removes the record and sends an item departure ctx (`parent: ""`) to the old parent. |
+| `:roll-call-child`, `:phone-home`, `:report-parent` | Standard handshake refresh and repair. |
+
+`:event` broadcasts and unknown verbs aimed at an item are ignored. On
+`:start`, the host clears interrupted move targets and re-announces each item
+to its committed parent, mirroring `node-start-handshake!`.
+
+Example bootstrap entity:
+
+```yaml
+entities:
+  gold-faucet:
+    kind: /ma/faucet/0.0.1
+    attributes:
+      routing: gold-
+    acl: open
+    init: |
+      (set-init-prop! "prefix" "gold-")
+      (set-init-prop! "name" "Gold coin")
+      (set-init-prop! "nick" "gold")
+      (set-init-prop! "description" "A shiny gold coin.")
+```
+
 ## Ctx
 
 A ctx is a plain map, derived fresh from props whenever it is needed — never a
@@ -490,6 +567,9 @@ outside traversal.
 Use `ma-reply!` for technical results: queries, metadata, configuration,
 structured values, validation, and errors. A room's `:look`, `:who?`,
 `:exits?`, and `:things?` responses are reply payloads, not print messages.
+A routing host acting as a virtual member uses `ma-send-as!` and `ma-reply-as!`
+with the bare member fragment (for example `gold-1-…`); the runtime signs and
+attributes the message as that member.
 
 Use `[:event, …]` for world events. Rooms broadcast arrival, departure, speech,
 emotes, ambient narration, movement, and completed transfer narration to present

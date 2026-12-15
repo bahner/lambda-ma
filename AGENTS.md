@@ -403,6 +403,20 @@ An avatar may request any object transfer directly. The actor ctx and
 parent/child handshake carry the authoritative relationship; no local hand
 slot or queued replacement is required.
 
+## Faucet virtual members
+
+`/ma/faucet/0.0.1` extends `/ma/thing/0.0.1`. A faucet entity is a routing host
+whose `attributes.routing` prefix must match its `prefix` prop. Its `items`
+prop is the host's own registry of per-item placement records (`parent`,
+`pending-parent`, `here`, `parent-ctx`), not a parallel child collection;
+parent rooms, containers, and holders keep the authoritative child ctx in their
+`children` map. Item addresses are `did:ma:<runtime>#<prefix><id>`, with ctx
+kind `thing` and protocol `/ma/thing/0.0.1`. Name, nick, description, owner,
+and props belong to the class; item-targeted `:owner`, `:claim`, `:prop`, and
+`:behaviour` are refused. A routing host sends and replies as a virtual member
+with `ma-send-as!` / `ma-reply-as!`, whose sender argument is the bare member
+fragment (never a full DID-URL).
+
 ## Scheme actor
 
 `scheme-actor/` contains the generic Wasm host and common Scheme layers.

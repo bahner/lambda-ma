@@ -16,6 +16,7 @@ actors/room.ma          room presence, exits, presentation, and room policy
 actors/passage.ma          direct DID traversal policy
 actors/trigger.ma      trigger actor — per-DID counters and narration rules
 actors/trigger.md       trigger actor protocol — per-DID counters and narration rules
+actors/faucet.ma       faucet class and routing-host virtual-member items
 kinds/                  kinds used by the generated bootstrap
 scheme-actor/           Scheme layers and the Wasm actor host
 Makefile                publishes sources and generates dist/lambda-ma.yaml
@@ -38,6 +39,14 @@ room by default. Root never admits anyone itself.
 Claimed containers support owner-controlled locks. An owner may use `:lock` or
 `:unlock`; `:lock <secret>` additionally grants anyone with that secret access
 to `:unlock <secret>`, until the owner replaces it with another `:lock` call.
+
+A faucet is a thing that mints identical disposable things. Its host entity
+carries a routing prefix (`attributes.routing` and a matching `prefix` prop);
+minted items are virtual members addressed as
+`did:ma:<runtime>#<prefix><id>` and behave as ordinary `/ma/thing/0.0.1`
+children, movable with `hold`/`put`/`take` and recyclable by the faucet owner.
+Name, nick, description, owner, and props live on the faucet class, not on
+individual items.
 
 A passage is one top-level node with known endpoints; a room references it by a
 cosmetic local name in its own `exits` map. A dug passage is named separately by

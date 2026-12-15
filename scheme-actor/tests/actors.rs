@@ -4520,3 +4520,621 @@ fn room_dig_rebind_notifies_the_passage_endpoint() {
         ])
     );
 }
+
+// ── Faucet virtual-member items ───────────────────────────────────────────
+
+const FAUCET_SELF: &str = "did:ma:runtime#gold-faucet";
+const FAUCET_ROOM: &str = "did:ma:runtime#room";
+const FAUCET_CONTAINER: &str = "did:ma:runtime#chest";
+
+const ROOM_CHILDREN_CTX: &str = r#"
+  (make-map "kind" "room"
+    "children"
+    (make-map "did:ma:alice"
+      (make-map "actor" "did:ma:alice"
+                "kind" "agent"
+                "protocol" "/ma/agent/0.0.1"
+                "name" "Alice"
+                "nick" "Alice"
+                "description" "Alice")))
+"#;
+
+fn faucet_env() -> Rc<ma_scheme_actor::env::Env> {
+    ma_scheme_actor::state::load_from_cbor(&empty_state_cbor()).unwrap();
+    let env = new_root_env();
+    ma_scheme_actor::state::install(&env);
+    ma_scheme_actor::msg::install(&env);
+    eval_all(include_str!("../stdlib.ma"), &env).unwrap();
+    eval_all(include_str!("../actor.ma"), &env).unwrap();
+    eval_all(include_str!("../state.ma"), &env).unwrap();
+    eval_all(include_str!("../node.ma"), &env).unwrap();
+    eval_all(include_str!("../../actors/thing.ma"), &env).unwrap();
+    eval_all(include_str!("../../actors/faucet.ma"), &env).unwrap();
+    eval_all(
+        r#"
+        (define (record-send! target term sender)
+          (inc-prop! "sent-count" 1)
+          (let ((n (number->string (get-prop "sent-count"))))
+            (begin
+              (set-prop! (string-append "sent-target:" n) target)
+              (set-prop! (string-append "sent-term:" n) term)
+              (if sender (set-prop! (string-append "sent-sender:" n) sender) #f))))
+        (define (record-reply! msg term sender)
+          (inc-prop! "reply-count" 1)
+          (let ((n (number->string (get-prop "reply-count"))))
+            (begin
+              (set-prop! (string-append "reply-term:" n) term)
+              (if sender (set-prop! (string-append "reply-sender:" n) sender) #f))))
+        (define (ma-send! target term) (record-send! target term #f))
+        (define (ma-send-as! target term sender) (record-send! target term sender))
+        (define (ma-reply! msg term) (record-reply! msg term #f))
+        (define (ma-reply-as! msg term sender) (record-reply! msg term sender))
+        (define (ma-save-state!) #f)
+        (define (ma-random n)
+          (inc-prop! "random-counter" 1)
+          (get-prop "random-counter"))
+        (define (ma-end) (set-prop! "ended" "yes"))
+        (define (ma-entity-exists? actor) #t)
+        "#,
+        &env,
+    )
+    .unwrap();
+    env
+}
+
+fn faucet_setup() -> Rc<ma_scheme_actor::env::Env> {
+    let env = faucet_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", FAUCET_SELF));
+    eval_all(
+        r#"
+        (set-prop! "prefix" "gold-")
+        (set-prop! "name" "Gold coin")
+        (set-prop! "nick" "gold")
+        (set-prop! "description" "A shiny gold coin.")
+        (set-prop! "owner" "did:ma:alice")
+        "#,
+        &env,
+    )
+    .unwrap();
+    env
+}
+
+fn faucet_send(env: &Rc<ma_scheme_actor::env::Env>, from: &str, to: &str, content: Value) {
+    env.define(Rc::from("msg"), sample_msg(from, to, content));
+    eval_all("(on-message msg)", env).unwrap();
+}
+
+fn faucet_mint(env: &Rc<ma_scheme_actor::env::Env>, requester: &str) -> (String, String) {
+    faucet_send(
+        env,
+        requester,
+        FAUCET_SELF,
+        Value::list(vec![Value::symbol(":mint")]),
+    );
+    let item_url = eval_str(r#"(car (cdr (get-prop "reply-term:1")))"#, env);
+    let frag = eval_str(r#"(get-prop "sent-sender:1")"#, env);
+    (item_url, frag)
+}
+
+fn faucet_item_ctx(
+    env: &Rc<ma_scheme_actor::env::Env>,
+    item_url: &str,
+    parent_url: &str,
+    parent_ctx: Option<&str>,
+) -> Value {
+    env.define(Rc::from("item-addr"), Value::str(item_url));
+    env.define(Rc::from("parent-addr"), Value::str(parent_url));
+    let pctx = parent_ctx.unwrap_or("(make-map)");
+    let expr = format!(
+        r#"(make-map "actor" item-addr "parent" parent-addr
+                     "kind" "thing" "protocol" "/ma/thing/0.0.1"
+                     "name" "Gold coin" "nick" "gold"
+                     "description" "A shiny gold coin."
+                     "parent-ctx" {pctx})"#
+    );
+    eval_all(&expr, env).unwrap()
+}
+
+fn faucet_commit_item(
+    env: &Rc<ma_scheme_actor::env::Env>,
+    item_url: &str,
+    parent_url: &str,
+    parent_ctx: Option<&str>,
+) {
+    let ctx = faucet_item_ctx(env, item_url, parent_url, parent_ctx);
+    faucet_send(
+        env,
+        parent_url,
+        item_url,
+        Value::list(vec![Value::symbol(":child"), ctx]),
+    );
+}
+
+fn faucet_item_value(env: &Rc<ma_scheme_actor::env::Env>, frag: &str, expr: &str) -> Value {
+    env.define(Rc::from("frag"), Value::str(frag));
+    eval_all(expr, env).unwrap()
+}
+
+#[test]
+fn faucet_mint_creates_virtual_thing_items_sharing_class_values() {
+    let env = faucet_setup();
+    let (item_url, frag) = faucet_mint(&env, "did:ma:alice");
+
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:1\")", &env),
+        "did:ma:alice"
+    );
+    assert_eq!(eval_str("(get-prop \"sent-sender:1\")", &env), frag);
+    assert_eq!(item_url, format!("did:ma:runtime#{frag}"));
+    assert!(frag.starts_with("gold-"));
+    assert_ne!(frag, "gold-faucet");
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:1"))"#, &env).unwrap(),
+        Value::symbol(":ok")
+    );
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:1")) "actor")"#,
+            &env
+        ),
+        item_url
+    );
+    assert_eq!(
+        eval_str(r#"(ctx-text (cadr (get-prop "sent-term:1")) "kind")"#, &env),
+        "thing"
+    );
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:1")) "protocol")"#,
+            &env
+        ),
+        "/ma/thing/0.0.1"
+    );
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:1")) "parent")"#,
+            &env
+        ),
+        "did:ma:alice"
+    );
+    assert_eq!(
+        eval_str(r#"(ctx-text (cadr (get-prop "sent-term:1")) "name")"#, &env),
+        "Gold coin"
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-pending-parent frag)"),
+        Value::str("did:ma:alice")
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-parent frag)"),
+        Value::str("")
+    );
+
+    // Class inspection lists the item's ctx under its full DID-URL.
+    faucet_send(&env, "did:ma:alice", FAUCET_SELF, Value::symbol(":items?"));
+    env.define(Rc::from("item-addr"), Value::str(&item_url));
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (map-ref (car (cdr (get-prop "reply-term:2"))) item-addr) "name")"#,
+            &env
+        ),
+        "Gold coin"
+    );
+
+    // An item answers as itself and shares the class presentation.
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":look")]),
+    );
+    assert_eq!(
+        eval_str(r#"(cadr (get-prop "reply-term:3"))"#, &env),
+        "Gold coin\nA shiny gold coin."
+    );
+    assert_eq!(eval_str(r#"(get-prop "reply-sender:3")"#, &env), frag);
+
+    // Item ownership and per-item properties are refused.
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":owner")]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:4"))"#, &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(eval_str(r#"(get-prop "reply-sender:4")"#, &env), frag);
+
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":name"), Value::str("Silver coin")]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:5"))"#, &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(
+        faucet_item_value(
+            &env,
+            &frag,
+            r#"(ctx-text (item-ctx-for-parent frag "did:ma:alice") "name")"#
+        ),
+        Value::str("Gold coin")
+    );
+
+    // Only the owner may mint once the faucet is claimed.
+    faucet_send(
+        &env,
+        "did:ma:bob",
+        FAUCET_SELF,
+        Value::list(vec![Value::symbol(":mint")]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:6"))"#, &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+}
+
+#[test]
+fn faucet_item_parent_handshake_commits_and_hold_moves_it() {
+    let env = faucet_setup();
+    eval_all(r#"(set-prop! "owner" "did:ma:runtime#room")"#, &env).unwrap();
+    let (item_url, frag) = faucet_mint(&env, FAUCET_ROOM);
+    assert_eq!(eval_str("(get-prop \"sent-target:1\")", &env), FAUCET_ROOM);
+    faucet_commit_item(&env, &item_url, FAUCET_ROOM, Some(ROOM_CHILDREN_CTX.trim()));
+    assert_eq!(
+        eval_all(r#"(get-prop "reply-term:2")"#, &env).unwrap(),
+        Value::symbol(":ok")
+    );
+    assert_eq!(eval_str(r#"(get-prop "reply-sender:2")"#, &env), frag);
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-parent frag)"),
+        Value::str(FAUCET_ROOM)
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-here frag)"),
+        Value::str(FAUCET_ROOM)
+    );
+
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":where?")]),
+    );
+    assert_eq!(
+        eval_all(r#"(cadr (get-prop "reply-term:3"))"#, &env).unwrap(),
+        Value::str(FAUCET_ROOM)
+    );
+
+    // Bob is not in the room's cached children, so :hold refuses and refreshes
+    // the parent snapshot instead.
+    faucet_send(
+        &env,
+        "did:ma:bob",
+        &item_url,
+        Value::list(vec![Value::symbol(":hold")]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:4"))"#, &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(eval_str("(get-prop \"sent-target:2\")", &env), FAUCET_ROOM);
+    assert_eq!(eval_str("(get-prop \"sent-sender:2\")", &env), frag);
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-pending-parent frag)"),
+        Value::str("")
+    );
+
+    // Alice is present, so :hold proposes Alice as the new parent.
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":hold")]),
+    );
+    assert_eq!(
+        eval_all(r#"(cadr (get-prop "reply-term:5"))"#, &env).unwrap(),
+        Value::str("hold requested")
+    );
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:3\")", &env),
+        "did:ma:alice"
+    );
+    assert_eq!(eval_str("(get-prop \"sent-sender:3\")", &env), frag);
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:3")) "parent")"#,
+            &env
+        ),
+        "did:ma:alice"
+    );
+
+    faucet_commit_item(&env, &item_url, "did:ma:alice", None);
+    assert_eq!(
+        eval_all(r#"(get-prop "reply-term:6")"#, &env).unwrap(),
+        Value::symbol(":ok")
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-parent frag)"),
+        Value::str("did:ma:alice")
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-pending-parent frag)"),
+        Value::str("")
+    );
+    // The room is told the item moved on.
+    assert_eq!(eval_str("(get-prop \"sent-target:4\")", &env), FAUCET_ROOM);
+    assert_eq!(eval_str("(get-prop \"sent-sender:4\")", &env), frag);
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:4")) "parent")"#,
+            &env
+        ),
+        "did:ma:alice"
+    );
+
+    // Roll-call from the committed parent re-announces; a stranger is refused.
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":roll-call-child")]),
+    );
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:5\")", &env),
+        "did:ma:alice"
+    );
+    faucet_send(
+        &env,
+        "did:ma:bob",
+        &item_url,
+        Value::list(vec![Value::symbol(":roll-call-child")]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:8"))"#, &env).unwrap(),
+        Value::symbol(":error")
+    );
+}
+
+#[test]
+fn faucet_item_put_and_take_use_root_relays() {
+    let env = faucet_setup();
+    eval_all(r#"(set-prop! "owner" "did:ma:runtime#room")"#, &env).unwrap();
+    let (item_url, frag) = faucet_mint(&env, FAUCET_ROOM);
+    faucet_commit_item(&env, &item_url, FAUCET_ROOM, Some(ROOM_CHILDREN_CTX.trim()));
+
+    // Alice picks the item up.
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":hold")]),
+    );
+    let hold_ctx = eval_all(r#"(cadr (get-prop "sent-term:2"))"#, &env).unwrap();
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":child"), hold_ctx]),
+    );
+
+    // Alice initiates a put into the chest.
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":put"), Value::str(FAUCET_CONTAINER)]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:5"))"#, &env).unwrap(),
+        Value::symbol(":ok")
+    );
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:4\")", &env),
+        "did:ma:runtime#root"
+    );
+    assert_eq!(
+        eval_str(r#"(ctx-text (cadr (get-prop "sent-term:4")) "item")"#, &env),
+        item_url
+    );
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:4")) "container")"#,
+            &env
+        ),
+        FAUCET_CONTAINER
+    );
+
+    // Root relays the put request back to the item.
+    let put_ctx = eval_all(r#"(cadr (get-prop "sent-term:4"))"#, &env).unwrap();
+    faucet_send(
+        &env,
+        "did:ma:runtime#root",
+        &item_url,
+        Value::list(vec![Value::symbol(":put"), put_ctx]),
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-pending-parent frag)"),
+        Value::str(FAUCET_CONTAINER)
+    );
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:5\")", &env),
+        FAUCET_CONTAINER
+    );
+    assert_eq!(eval_str("(get-prop \"sent-sender:5\")", &env), frag);
+
+    faucet_commit_item(&env, &item_url, FAUCET_CONTAINER, None);
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-parent frag)"),
+        Value::str(FAUCET_CONTAINER)
+    );
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:6\")", &env),
+        "did:ma:alice"
+    );
+    assert_eq!(eval_str("(get-prop \"sent-sender:6\")", &env), frag);
+
+    // Root relays the container's take request; the item proposes Alice's hand.
+    env.define(Rc::from("item-addr"), Value::str(&item_url));
+    env.define(Rc::from("container-addr"), Value::str(FAUCET_CONTAINER));
+    let take_ctx = eval_all(
+        r#"(make-map "action" "take" "id" "t1" "requestor" "did:ma:alice"
+                     "item" item-addr "container" container-addr)"#,
+        &env,
+    )
+    .unwrap();
+    faucet_send(
+        &env,
+        "did:ma:runtime#root",
+        &item_url,
+        Value::list(vec![Value::symbol(":take"), take_ctx]),
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-pending-parent frag)"),
+        Value::str("did:ma:alice")
+    );
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:7\")", &env),
+        "did:ma:alice"
+    );
+    assert_eq!(eval_str("(get-prop \"sent-sender:7\")", &env), frag);
+}
+
+#[test]
+fn faucet_item_set_parent_requires_current_parent() {
+    let env = faucet_setup();
+    let (item_url, frag) = faucet_mint(&env, "did:ma:alice");
+    faucet_commit_item(&env, &item_url, "did:ma:alice", None);
+
+    faucet_send(
+        &env,
+        "did:ma:bob",
+        &item_url,
+        Value::list(vec![Value::symbol(":set-parent"), Value::str(FAUCET_ROOM)]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:3"))"#, &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-pending-parent frag)"),
+        Value::str("")
+    );
+
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":set-parent"), Value::str(FAUCET_ROOM)]),
+    );
+    assert_eq!(
+        eval_all(r#"(cadr (get-prop "reply-term:4"))"#, &env).unwrap(),
+        Value::str("set-parent requested")
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(item-pending-parent frag)"),
+        Value::str(FAUCET_ROOM)
+    );
+    assert_eq!(eval_str("(get-prop \"sent-target:2\")", &env), FAUCET_ROOM);
+    assert_eq!(eval_str("(get-prop \"sent-sender:2\")", &env), frag);
+}
+
+#[test]
+fn faucet_item_recycle_is_owner_only_and_class_values_are_shared() {
+    let env = faucet_setup();
+    let (item_url, frag) = faucet_mint(&env, "did:ma:alice");
+    faucet_commit_item(&env, &item_url, "did:ma:alice", None);
+
+    // Rename the class: every item reflects it immediately.
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        FAUCET_SELF,
+        Value::list(vec![
+            Value::symbol(":prop"),
+            Value::str("name"),
+            Value::str("Gold doubloon"),
+        ]),
+    );
+    assert_eq!(
+        eval_all(r#"(get-prop "reply-term:3")"#, &env).unwrap(),
+        Value::symbol(":ok")
+    );
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":look")]),
+    );
+    assert_eq!(
+        eval_str(r#"(cadr (get-prop "reply-term:4"))"#, &env),
+        "Gold doubloon\nA shiny gold coin."
+    );
+    assert_eq!(eval_str(r#"(get-prop "reply-sender:4")"#, &env), frag);
+
+    // A non-owner cannot recycle the item.
+    faucet_send(
+        &env,
+        "did:ma:bob",
+        &item_url,
+        Value::list(vec![Value::symbol(":recycle")]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:5"))"#, &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(eval_str(r#"(get-prop "reply-sender:5")"#, &env), frag);
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(equal? (item-record frag) #f)"),
+        Value::Bool(false)
+    );
+
+    // The owner's recycle removes the record and sends a departure as the item.
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":recycle")]),
+    );
+    assert_eq!(
+        eval_all(r#"(get-prop "reply-term:6")"#, &env).unwrap(),
+        Value::symbol(":ok")
+    );
+    assert_eq!(eval_str(r#"(get-prop "reply-sender:6")"#, &env), frag);
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:2\")", &env),
+        "did:ma:alice"
+    );
+    assert_eq!(eval_str(r#"(get-prop "sent-sender:2")"#, &env), frag);
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:2")) "parent")"#,
+            &env
+        ),
+        ""
+    );
+    assert_eq!(
+        faucet_item_value(&env, &frag, "(equal? (item-record frag) #f)"),
+        Value::Bool(true)
+    );
+
+    // A recycled address is unknown.
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":look")]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:7"))"#, &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(eval_str(r#"(get-prop "reply-sender:7")"#, &env), frag);
+}

@@ -109,6 +109,21 @@ A DID that already holds committed presence in a room is re-admitted without
 policy: presence is the claim. A DID that is not already present is admitted
 only by the room's policy (public, redirect, or the global key for direct entry).
 
+## Faucets and virtual items
+
+`/ma/faucet/0.0.1` extends `/ma/thing/0.0.1`. A faucet entity is a routing host
+with `attributes.routing: <prefix>` and a matching `prefix` prop. `:mint`
+creates virtual member items addressed as `did:ma:<runtime>#<prefix><id>`; the
+faucet records their `parent`, `pending-parent`, `here`, and `parent-ctx` in its
+`items` prop, while each parent room/container keeps the authoritative child
+ctx in its own `children` map. Items present as `/ma/thing/0.0.1` nodes and
+support the normal parent handshake, `:hold`, `:set-parent`, `:put`, `:take`,
+`:here`, `:where?`, `:roll-call-child`, `:phone-home`, and owner-only
+`:recycle`. Every item shares the class name/nick/description, is not ownable,
+and refuses class-only verbs such as `:owner`, `:claim`, and `:prop`. Hosts
+send and reply as an item with the bare member fragment via `ma-send-as!` and
+`ma-reply-as!`.
+
 ## Replies and events
 
 Actor inspection and control use RPC replies. World narration uses the

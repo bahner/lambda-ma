@@ -1,0 +1,4 @@
+protocol: /ma/faucet/0.0.1
+extends: /ma/thing/0.0.1
+behaviour:
+  "/": __FAUCET_BEHAVIOUR_CID__

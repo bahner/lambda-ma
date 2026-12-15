@@ -68,6 +68,43 @@ digging from it, because room props and `:dig` are owner-only:
 
 A room created by `dig` is automatically owned by the digger.
 
+## Create a faucet
+
+A faucet is a routing host for virtual member items. Give the entity a
+`routing` attribute and the same string in the class `prefix` prop; the runtime
+attribute is not injected into plugin config. The `/ma/faucet/0.0.1` kind
+extends `/ma/thing/0.0.1`:
+
+```yaml
+entities:
+  gold-faucet:
+    kind: /ma/faucet/0.0.1
+    attributes:
+      routing: gold-
+    acl: open
+    init: |
+      (set-init-prop! "prefix" "gold-")
+      (set-init-prop! "name" "Gold coin")
+      (set-init-prop! "nick" "gold")
+      (set-init-prop! "description" "A shiny gold coin.")
+```
+
+Claim the faucet entity if you want only its owner to mint, then mint an item.
+The item is announced to the caller like a forged thing and replies with its
+full virtual DID-URL:
+
+```text
+@runtime#gold-faucet:claim
+@runtime#gold-faucet:mint
+@runtime#gold-faucet:items?
+```
+
+Items look and behave like ordinary things: `look gold`, `hold gold`, put it in
+a container, take it out again, and recycle it (faucet owner only). An item has
+no per-item props or ownership; change `name`, `nick`, or `description` on the
+faucet class. Containers prune dead local children, so use a runtime with the
+routing-aware `ma_entity_exists?` (v0.7.13 or newer).
+
 ## Lock a container
 
 After claiming a container, its owner may lock it directly. A supplied secret
