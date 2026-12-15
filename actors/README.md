@@ -88,7 +88,10 @@ flight, and reads `:exits?` from the room ctx cached in its last `:child` ack.
 
 A dig reports its direction in the room's `:dig` broadcast only after the
 passage is installed. The digger's own client follows that broadcast by walking
-the named direction; other occupants only see the narration.
+the named direction; other occupants only see the narration. `dig ... back
+<direction>` is the explicit two-way switch; without `back` only the source room
+registers the passage, so a one-way dig can still enter a public destination
+while the destination keeps its own `exits` map.
 
 A room is public unless `public` is present and falsy. A room created by `:dig`
 starts `public: false` (under construction), so a passage cannot place a

@@ -42,9 +42,12 @@ to `:unlock <secret>`, until the owner replaces it with another `:lock` call.
 A passage is one top-level node with known endpoints; a room references it by a
 cosmetic local name in its own `exits` map. A dug passage is named separately by
 each room: `dig down to "Top of a very large tree" back up` names it `down` here
-and `up` in the new room, and a plain `dig down` names it `down` at both ends.
-`dig <passage-did-url> <name>` renames this room's local entry later without
-touching the passage or the far room. Passages use the same `:lock <secret>`
+and `up` in the new room, and is two-way. Without `back`, a dig is one-way:
+only the source room registers the exit, so `dig down` reaches a public
+destination but installs no return exit there. `dig <passage-did-url> <name>`
+renames this room's local entry later and registers this room as one of the
+passage's endpoints, without touching the far room. Passages use the same
+`:lock <secret>`
 contract as containers, addressed directly: the owner or any endpoint room may
 lock it, and a traveller holding the secret presents it with
 `unlock <direction> with <secret>` to open the passage (a lock is global: locked
@@ -61,7 +64,10 @@ the source room's attestation; a passage with a house asks it for a fresh user
 ctx instead. The source room must register the passage in `exits`; the
 destination needs no registration and applies its own admission policy. One
 passage is one object: registering it in both endpoint rooms is what makes it
-two-way.
+two-way, and `dig ... back <direction>` is how the source room requests that
+registration. A newly dug room starts private: its owner is admitted, directly
+and through the passage, while other travellers are refused until the room is
+made public or given a redirect.
 
 The normative contract is
 [ma-lambda-ma-v1.md](../ma-spec/runtime/ma-lambda-ma-v1.md). Local actor APIs

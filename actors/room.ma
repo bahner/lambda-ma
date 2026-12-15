@@ -525,10 +525,12 @@
     (if (map? ctx) (broadcast-room-ctx!) #f)
     (reply-ok msg)))
 
-; Destination room: a passage presents a traveller for entry.
-(define (traversal-admission-error msg)
+; Destination room: a passage presents a traveller for entry. A room's
+; `exits` map is presentation and consent to leave, never admission; a public
+; room, its owner, or a configured redirect may admit.
+(define (traversal-admission-error did)
   (cond ((public?) #f)
-        ((registered-exit? (msg-from msg)) #f)
+        ((and (non-empty-string? did) (equal? did (owner))) #f)
         ((non-empty-string? (get-prop "redirect")) #f)
         (else "this room is private; no admission rule accepts the passage")))
 
@@ -548,6 +550,7 @@
          (intent (proof-intent proof))
          (ip (statement-payload intent))
          (did (statement-text intent "did"))
+         (traverse-id (ctx-text ip "traverseId"))
          (now (traversal-now msg))
          (nonce (statement-text approval "nonce"))
          (redirect (if (bytes? redirect-bytes)
@@ -559,7 +562,8 @@
                            #f))
          (attestation-problem (if (bytes? attestation-bytes)
                                   (attestation-proof-error proof ip)
-                                  #f)))
+                                  #f))
+         (admission-error (traversal-admission-error did)))
     (cond ((not (map? approval))
            (reply-error msg "invalid traversal approval"))
           ((not (equal? (statement-issuer approval) (msg-from msg)))
@@ -606,12 +610,17 @@
                                                    #t
                                                    now)))
              (reply-ok-with msg commit)))
-          ((traversal-admission-error msg)
+          (admission-error
            (let ((target (redirect-target)))
              (if target
                  (ma-reply! msg (list :redirect
                                       (sign-traversal-redirect! approval-bytes target now)))
-                 (reply-error msg (traversal-admission-error msg)))))
+                 ; The passage relays a terminal refusal to the traveller only
+                 ; when it carries the traverseId; a bare text reply would leave
+                 ; the client waiting forever.
+                 (ma-reply! msg (list :error
+                                      (make-map "traverseId" traverse-id
+                                                "reason" admission-error))))))
           (else
            (let* ((child (traversal-child-ctx ip pp (if (bytes? user-bytes) pp #f)))
                   (commit (sign-traversal-commit! approval-bytes
@@ -1048,7 +1057,7 @@
     "  :remove <who>     owner removes an occupant by unique nick or DID\n"
     "  :claim            claim this room if it is unowned\n"
     "  :owner [did]      show or transfer ownership\n"
-    "  :dig <dir> [to name] [back dir] [with code] create a two-ended exit\n"
+    "  :dig <dir> [to name] [back dir] [with code] dig a passage (back makes it two-way)\n"
     "  :dig <passage-did> <name> rename a local exit\n"
     "  :fill <dir>       remove an exit\n"
     "  :exit <name> <did> register an exit dug from the far side\n"
@@ -1269,7 +1278,6 @@
 (define (pending-new-room-target-name-key direction) (string-append "pending-new-room-target-name:" direction))
 (define (pending-new-room-nonce-key direction) (string-append "pending-new-room-nonce:" direction))
 (define (pending-new-room-lock-key-key direction) (string-append "pending-new-room-lock-key:" direction))
-(define (pending-new-room-back-key direction) (string-append "pending-new-room-back:" direction))
 
 (define (clear-pending-new-room! direction)
   (begin
@@ -1277,8 +1285,7 @@
     (del-prop! (pending-new-room-did-key direction))
     (del-prop! (pending-new-room-target-name-key direction))
     (del-prop! (pending-new-room-nonce-key direction))
-    (del-prop! (pending-new-room-lock-key-key direction))
-    (del-prop! (pending-new-room-back-key direction))))
+    (del-prop! (pending-new-room-lock-key-key direction))))
 
 ; The exit this room remembers for a direction. Dig fragments are deterministic,
 ; so a direction always names the same passage and destination room.
@@ -1290,15 +1297,22 @@
     (ma-send! exit (list :report-parent (root)))
     exit))
 
-(define (room-init name owner-did custom-init ready-init)
+(define (room-init name owner-did custom-init ready-init back passage)
   (string-append
     "(set-init-prop! \"root\" \"" (root) "\")\n"
     (if name (string-append "(set-init-prop! \"name\" \"" name "\")\n") "")
     "(set-init-prop! \"owner\" \"" owner-did "\")\n"
-    ; A newly dug room starts under construction: only a key-holder (a passage
-    ; ticket or the break-glass global key) may enter until its builder makes
-    ; it public. `custom-init` runs after this and may override the prop.
+    ; A newly dug room starts under construction: only its owner, a public
+    ; policy, or a redirect admits. A `back` direction makes the new passage
+    ; two-way by installing the return exit in the room's own birth state; the
+    ; destination's owner cannot accept the far-side :exit request itself (the
+    ; sender is the source room, not the owner). Without `back` the dig is
+    ; one-way: no return exit is installed here. `custom-init` runs after this
+    ; and may override it.
     "(set-init-prop! \"public\" \"false\")\n"
+    (if (and (non-empty-string? back) (non-empty-string? passage))
+        (string-append "(set-init-prop! \"exits\" (make-map \"" back "\" \"" passage "\"))\n")
+        "")
     "(ma-save-state!)\n"
     (if custom-init custom-init "")
     (if ready-init ready-init "")))
@@ -1340,9 +1354,11 @@
 
 ; `dig` grammar: `dig <direction> [to <name>] [back <direction>] [with <code>]`.
 ; `to`, `back`, and `with` are hard separators, so a multi-word room name
-; cannot swallow the return direction. The far room names the same passage
-; `back` when given and the source direction otherwise, so a plain dig stays
-; symmetric; `dig <passage-did-url> <name>` renames a local exit later.
+; cannot swallow the return direction. `back` is the explicit two-way switch:
+; when present the far room names the same passage that way, and when absent the
+; passage is one-way and only the source room registers it. A one-way passage
+; still reaches a public destination; the destination's admission policy is
+; separate. `dig <passage-did-url> <name>` renames a local exit later.
 (define (dig-payload-args args)
   (take-before "with" (dig-target-args args)))
 
@@ -1354,8 +1370,8 @@
   (let ((back-args (drop-through "back" (dig-payload-args args))))
     (if (null? back-args) #f (car back-args))))
 
-(define (dig-back-name direction back)
-  (if (non-empty-string? back) back direction))
+(define (dig-back-name back)
+  (if (non-empty-string? back) back #f))
 
 (define (take-before marker words)
   (cond ((null? words) '())
@@ -1388,7 +1404,7 @@
                          did "\n"
                          (if target-name target-name "")) 16))
 
-(define (remember-pending-new-room! direction target-room did target-name back nonce lock-key)
+(define (remember-pending-new-room! direction target-room did target-name nonce lock-key)
   (begin
     (set-prop! (pending-new-room-key direction) (canonical-actor target-room))
     (set-prop! (pending-new-room-did-key direction) did)
@@ -1397,7 +1413,6 @@
         (del-prop! (pending-new-room-target-name-key direction)))
     (set-prop! (pending-new-room-nonce-key direction) nonce)
     (set-prop! (pending-new-room-lock-key-key direction) lock-key)
-    (set-prop! (pending-new-room-back-key direction) back)
     (ma-save-state!)))
 
 (define (pending-new-room-matches? direction nonce target-room)
@@ -1405,7 +1420,10 @@
        (equal? (get-prop (pending-new-room-nonce-key direction)) nonce)))
 
 ; New-room readiness callback. The child room proves it is the expected actor
-; before the source room installs an exit to it.
+; before the source room installs its own exit to it. A two-way dig (`back`)
+; provisioned the return exit in `room-init`, so no signed :exit mirror is sent:
+; an owned destination would refuse it, and the exit is presentation only,
+; never admission. A one-way dig installs no return exit at all.
 (define (handle-child-alive! msg args)
   (if (or (null? args)
           (null? (cdr args))
@@ -1421,15 +1439,10 @@
                  (same-actor? actor target-room)
                  (pending-new-room-matches? direction nonce target-room))
             (let* ((did (get-prop (pending-new-room-did-key direction)))
-                   (lock-key (get-prop (pending-new-room-lock-key-key direction)))
-                   (pending-back (get-prop (pending-new-room-back-key direction)))
-                   (back (if (non-empty-string? pending-back) pending-back direction)))
+                   (lock-key (get-prop (pending-new-room-lock-key-key direction))))
               (begin
                 (let ((exit (create-exit! direction target-room lock-key)))
-                  (register-exit! direction exit)
-                  (ma-send! (canonical-actor target-room)
-                            (list :exit (sign-exit-request! back exit target-room
-                                                            (traversal-now msg)))))
+                  (register-exit! direction exit))
                 (clear-pending-new-room! direction)
                 (ma-save-state!)
                 (let ((ctx (claim-ctx did)))
@@ -1449,9 +1462,11 @@
          (lock-key (generate-lock-key))
          (target-room (ma-create-actor ROOM_KIND
                                        custom-behaviour
-                                       (room-init target did custom-init (child-alive-init nonce direction))
+                                       (room-init target did custom-init
+                                                  (child-alive-init nonce direction)
+                                                  back (entity-url (passage-fragment direction)))
                                        target-fragment)))
-    (remember-pending-new-room! direction target-room did target back nonce lock-key)
+    (remember-pending-new-room! direction target-room did target nonce lock-key)
     (reply-to-sender msg (string-append "Dug " direction " to " target-fragment " with key " lock-key))
     (reply-ok msg)))
 
@@ -1590,11 +1605,12 @@
              (reply-to-sender msg (string-append "Unknown agent or thing: " token)))))))
 
 ; Register an exit dug from the far side. A passage is a top-level node with
-; hardcoded `entrance`/`exit` endpoints; each room keeps only its own `exits`
-; map of local name -> passage DID-URL,
-; and that local name is purely cosmetic. `dig` mirrors a new passage into the
-; destination room with this verb, so a non-owner may link a public room to a new
-; passage without owning it.
+; known endpoint rooms; each room keeps only its own `exits` map of local name
+; -> passage DID-URL, and that local name is purely cosmetic. A two-way `dig ...
+; back <direction>` mirrors a new passage into the destination room with this
+; verb; a one-way dig does not contact the destination at all. An unowned or
+; public room accepts the signed request; a private owned room admits only its
+; owner's direct `:exit`.
 (define (sign-exit-request! name passage destination now)
   (sign (make-map "exit" "passage"
                   "name" name
@@ -1628,7 +1644,9 @@
               (p (statement-payload statement)))
          (cond ((not (exit-request-valid? msg request))
                 (reply-error msg "invalid exit request"))
-               ((and (owned?) (not (owner-message? msg)))
+               ((and (owned?)
+                     (not (public?))
+                     (not (owner-message? msg)))
                 (reply-error msg "only the owner may register an exit"))
                (else
                 (accept-exit-registration! (ctx-text p "name")
@@ -1793,7 +1811,7 @@
   (let* ((dig-args args)
          (direction (if (null? dig-args) "out" (car dig-args)))
          (target (dig-target-text dig-args))
-         (back (dig-back-name direction (dig-back-direction dig-args)))
+         (back (dig-back-name (dig-back-direction dig-args)))
          (custom-init (dig-custom-init-text dig-args))
          (custom-behaviour (dig-custom-behaviour-ref dig-args))
          (existing-room (existing-room-target target)))
@@ -1807,9 +1825,11 @@
            (let* ((lock-key (generate-lock-key))
                   (exit (create-exit! direction existing-room lock-key)))
              (register-exit! direction exit)
-             (ma-send! (canonical-actor existing-room)
-                       (list :exit (sign-exit-request! back exit existing-room
-                                                       (traversal-now msg))))
+             (if (non-empty-string? back)
+                 (ma-send! (canonical-actor existing-room)
+                           (list :exit (sign-exit-request! back exit existing-room
+                                                           (traversal-now msg))))
+                 #f)
              (let ((ctx (claim-ctx did)))
                (if (map? ctx) (broadcast-term (list :dig ctx direction)) #f))
              (reply-to-sender msg (string-append "Dug " direction " to " existing-room " with key " lock-key))
@@ -1956,6 +1976,10 @@
                  (handle-enter-ctx! msg (car args))
                  (reply-error msg "agent, h00man and thing entries must be self-sent")))
             ((present-entry? (msg-from msg))
+             (commit-did-entry! msg args))
+            ((owner-message? msg)
+             ; A private room is still its owner's room: the digger may enter
+             ; the room they built without making it public first.
              (commit-did-entry! msg args))
             ((public?)
              (commit-did-entry! msg args))

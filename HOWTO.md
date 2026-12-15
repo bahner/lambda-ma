@@ -82,19 +82,23 @@ secret replaces the old one immediately.
 ## Dig a passage
 
 `dig <direction>` creates a passage and, unless `to` names an existing room
-DID-URL, a new room. The destination room may name the same passage with a
-different word: `back <direction>` sets that word. Without `back`, both ends
-use the source direction.
+DID-URL, a new room. The source room always names the passage `<direction>`.
+`back <direction>` is the explicit two-way switch: the destination room also
+names the same passage, under that word. Without `back` the dig is one-way —
+only the source room registers the passage, and the destination is not asked;
+a public destination still admits travellers by its own policy.
 
 ```text
 dig down to "Top of a very large tree" back up
 dig north to did:ma:<runtime>#library back south
+dig tunnel to did:ma:<runtime>#concourse
 ```
 
 The two rooms name the passage independently, so renaming one end never changes
 the other. `dig <passage-did-url> <name>` replaces this room's local name for a
-passage; the old local name and the passage itself are left untouched except
-for the rename:
+passage and tells the passage that this room now names it; the old local name
+and the far room are left untouched. A room can use this form to join a passage
+it did not create:
 
 ```text
 dig did:ma:<runtime>#passage-… up
@@ -107,6 +111,12 @@ Digging an existing direction again is refused and reports the passage DID so
 you can rename or `fill` it. Actor DIDs are deterministic per source room and
 direction, so a filled direction re-dug later reuses the same passage and room
 identity.
+
+A newly dug room starts under construction (`public: false`). Its owner may
+enter it directly or by walking the passage; other travellers are refused until
+the room is made public or given a redirect. With `back`, the new room is born
+with the return passage already in its `exits`, so the passage is two-way
+immediately; without `back`, the new room starts with no exit back.
 
 ## Lock a passage
 

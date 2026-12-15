@@ -3541,18 +3541,17 @@ fn room_dig_to_existing_room_creates_exit_with_compilable_init() {
         "init should name both endpoints, got: {init}"
     );
 
-    // The exit is registered under its local name in the room's `exits` map,
-    // and the far room was told to register the same passage from its side.
+    // The exit is registered under its local name in the room's `exits` map.
+    // Without `back` the dig is one-way: the destination is not asked to
+    // register the passage. sent:1 is `:report-parent` to the new passage and
+    // sent:2 is the `Dug …` print to the digger; there is no `:exit` mirror.
     let exit_did = eval_str("(exit-target \"north\")", &env);
     assert_eq!(exit_did, format!("did:ma:runtime#{expected_fragment}"));
-    // sent:1 is `:report-parent` to root; sent:2 is the `:exit` mirror.
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+    assert_eq!(eval_str("(get-prop \"sent-target:1\")", &env), exit_did);
     assert_eq!(
         eval_str("(get-prop \"sent-target:2\")", &env),
-        "did:ma:runtime#northroom"
-    );
-    assert_eq!(
-        eval_all("(car (get-prop \"sent-term:2\"))", &env).unwrap(),
-        Value::symbol(":exit")
+        "did:ma:owner"
     );
 
     // The init source compiles and lands the endpoints as real props on a fresh
@@ -3614,6 +3613,10 @@ fn room_dig_new_room_reports_its_lock_key() {
     assert!(
         !room_init.contains("lock-secret") && !room_init.contains("\"key\""),
         "room init must not carry the passage key, got: {room_init}"
+    );
+    assert!(
+        !room_init.contains("(set-init-prop! \"exits\""),
+        "a plain dig is one-way and must not install a return exit, got: {room_init}"
     );
     assert!(
         room_init.contains("(set-init-prop! \"public\" \"false\")"),
@@ -3706,11 +3709,12 @@ fn room_dig_to_existing_room_uses_supplied_return_direction() {
     );
 }
 
-/// A new-room dig keeps the return direction across the asynchronous
-/// child-alive callback, so the destination is registered as `south`, not the
-/// source direction `north`.
+/// A dug room is created with its return exit already installed under the
+/// explicit `back` name. The destination's owner cannot accept the source
+/// room's far-side `:exit` request (the sender is the source room, not the
+/// owner), so `back` is what makes the new passage two-way.
 #[test]
-fn room_dig_new_room_mirrors_supplied_return_direction() {
+fn room_dig_new_room_init_installs_supplied_return_direction() {
     let env = room_env();
     ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#room"));
     eval_all(r#"(set-prop! "owner" "did:ma:owner")"#, &env).unwrap();
@@ -3730,9 +3734,17 @@ fn room_dig_new_room_mirrors_supplied_return_direction() {
         "Cellar",
         "`back` must not be folded into the room name"
     );
-    assert_eq!(
-        eval_str("(get-prop \"pending-new-room-back:north\")", &env),
-        "south"
+
+    let room_init = eval_str("(get-prop \"created-init:1\")", &env);
+    let passage = format!(
+        "did:ma:runtime#{}",
+        eval_str("(passage-fragment \"north\")", &env)
+    );
+    assert!(
+        room_init.contains(&format!(
+            "(set-init-prop! \"exits\" (make-map \"south\" \"{passage}\"))"
+        )),
+        "the dug room's init should carry the return exit, got: {room_init}"
     );
 
     let target = eval_str("(get-prop \"pending-new-room:north\")", &env);
@@ -3749,22 +3761,120 @@ fn room_dig_new_room_mirrors_supplied_return_direction() {
     )
     .unwrap();
 
-    // sent:1 is the `Dug …` print; child-alive then sends `:report-parent` to
-    // root (sent:2) and the `:exit` mirror to the new room (sent:3).
+    // sent:1 is the `Dug …` print; child-alive then creates the passage and
+    // sends it `:report-parent` (sent:2). The destination's own init already
+    // installed the exit, so no `:exit` mirror is sent.
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+
+    // The generated init really installs a usable local exit.
+    let room = room_env();
+    let mut config = make_config("did:ma:runtime", "did:ma:runtime#room-child");
+    config.insert("parent".to_string(), "did:ma:runtime#room".to_string());
+    ma_scheme_actor::state::set_config(config);
+    eval_all(&room_init, &room).unwrap();
+    assert_eq!(eval_str("(exit-target \"south\")", &room), passage);
+}
+
+/// `back` is the explicit two-way switch for an existing-room dig too. The
+/// signed `:exit` request is only sent when `back` is given.
+#[test]
+fn room_dig_to_existing_room_is_one_way_without_back() {
+    let env = room_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#room"));
+    eval_all(r#"(set-prop! "owner" "did:ma:owner")"#, &env).unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        rpc_msg("did:ma:owner", "did:ma:runtime#room", ":dig"),
+    );
+    eval_all(
+        "((find-method :dig) (list \"north\" \"to\" \"did:ma:runtime#neighbour\") msg)",
+        &env,
+    )
+    .unwrap();
+
+    let exit_did = eval_str("(exit-target \"north\")", &env);
+    assert!(eval_bool("(is-did-url? (exit-target \"north\"))", &env));
+    assert_eq!(eval_str("(get-prop \"sent-target:1\")", &env), exit_did);
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
     assert_eq!(
-        eval_str("(get-prop \"sent-target:3\")", &env),
-        target.clone()
+        eval_str("(get-prop \"sent-target:2\")", &env),
+        "did:ma:owner"
     );
     assert_eq!(
-        eval_str(
-            "(ctx-text (statement-payload (signed-statement (car (cdr (get-prop \"sent-term:3\"))))) \"name\")",
-            &env
+        eval_all("(car (get-prop \"sent-term:2\"))", &env).unwrap(),
+        Value::symbol(":print")
+    );
+}
+
+/// A far-side two-way dig (`back`) sends a signed `:exit` request. A public
+/// room accepts it even when owned by someone else; a private owned room
+/// accepts only its owner's direct bind.
+#[test]
+fn room_exit_request_depends_on_destination_policy() {
+    let signed_request = |env: &Rc<ma_scheme_actor::env::Env>| {
+        eval_all(
+            r#"
+            (set! mock-signer "did:ma:runtime#room-a")
+            (define request
+              (sign (make-map "exit" "passage"
+                              "name" "south"
+                              "passage" "did:ma:runtime#passage-x"
+                              "destination" "did:ma:runtime#room-b"
+                              "requestedAt" 0
+                              "expiresAt" 100)))
+            (set! mock-signer #f)
+            request
+            "#,
+            env,
+        )
+        .unwrap()
+    };
+
+    let public = room_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#room-b"));
+    eval_all(r#"(set-prop! "owner" "did:ma:owner")"#, &public).unwrap();
+    public.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#room-a",
+            "did:ma:runtime#room-b",
+            Value::list(vec![Value::symbol(":exit"), signed_request(&public)]),
         ),
-        "south"
     );
-    assert!(
-        !eval_bool("(get-prop \"pending-new-room-back:north\")", &env),
-        "pending return direction must be cleared with the rest of the build state"
+    eval_all("(on-message msg)", &public).unwrap();
+    assert_eq!(
+        eval_str("(exit-target \"south\")", &public),
+        "did:ma:runtime#passage-x"
+    );
+    assert_eq!(
+        eval_all("(get-prop \"reply-term:1\")", &public).unwrap(),
+        Value::symbol(":ok")
+    );
+
+    let private = room_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#room-b"));
+    eval_all(
+        r#"(set-prop! "owner" "did:ma:owner") (set-prop! "public" "false")"#,
+        &private,
+    )
+    .unwrap();
+    private.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#room-a",
+            "did:ma:runtime#room-b",
+            Value::list(vec![Value::symbol(":exit"), signed_request(&private)]),
+        ),
+    );
+    eval_all("(on-message msg)", &private).unwrap();
+    assert!(!eval_bool("(exit-target \"south\")", &private));
+    assert_eq!(
+        eval_all("(get-prop \"reply-term:1\")", &private).unwrap(),
+        Value::list(vec![
+            Value::symbol(":error"),
+            Value::str("only the owner may register an exit"),
+        ])
     );
 }
 
@@ -3803,7 +3913,7 @@ fn room_dig_with_passage_did_renames_local_exit() {
 }
 
 /// A private room admits `:enter { secret }` when the secret is the runtime's
-/// global owner key — there is no bypass by owner identity.
+/// global owner key, even for a caller who does not own the room.
 #[test]
 fn room_private_room_admits_with_global_key() {
     let env = room_env();
@@ -3830,6 +3940,273 @@ fn room_private_room_admits_with_global_key() {
     eval_all("(on-message msg)", &env).unwrap();
 
     assert!(eval_bool("(map? (claim-ctx \"did:ma:stranger\"))", &env));
+}
+
+/// A private room still belongs to its owner: the owner may enter directly
+/// without the room being made public, while a stranger is refused.
+#[test]
+fn room_private_room_admits_its_owner() {
+    let env = room_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#room"));
+    eval_all(
+        r#"
+        (set-prop! "owner" "did:ma:owner")
+        (set-prop! "public" "false")
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("stranger-msg"),
+        sample_msg(
+            "did:ma:stranger",
+            "did:ma:runtime#room",
+            Value::list(vec![Value::symbol(":enter")]),
+        ),
+    );
+    eval_all("(on-message stranger-msg)", &env).unwrap();
+    assert_eq!(
+        eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
+        Value::list(vec![
+            Value::symbol(":error"),
+            Value::str("this room is not public; a key is required"),
+        ])
+    );
+
+    env.define(
+        Rc::from("owner-msg"),
+        sample_msg(
+            "did:ma:owner",
+            "did:ma:runtime#room",
+            Value::list(vec![Value::symbol(":enter")]),
+        ),
+    );
+    eval_all("(on-message owner-msg)", &env).unwrap();
+    assert!(eval_bool("(map? (claim-ctx \"did:ma:owner\"))", &env));
+}
+
+/// A private room admits its owner through a passage approval too, not only by
+/// direct entry: ownership is the admission rule while the room is under
+/// construction. A stranger is still refused, even when the passage is listed
+/// in the room's `exits` map (registration is not admission).
+#[test]
+fn room_private_room_admits_its_owner_through_a_passage() {
+    let env = room_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#room-b"));
+    eval_all(
+        r#"
+        (set-prop! "owner" "did:ma:owner")
+        (set-prop! "public" "false")
+        (set-prop! "exits" (make-map "north" "did:ma:runtime#passage-x"))
+        (set! mock-signer "did:ma:owner")
+        (define intent
+          (sign (make-map "intent" "traverse"
+                          "did" "did:ma:owner"
+                          "source" "did:ma:runtime#room-a"
+                          "passage" "did:ma:runtime#passage-x"
+                          "traverseId" "tid-1"
+                          "issuedAt" 0
+                          "expiresAt" 100)))
+        (set! mock-signer "did:ma:runtime#room-a")
+        (define attestation
+          (sign (make-map "location" "did:ma:runtime#room-a"
+                          "checkedAt" 0
+                          "child" (make-map "actor" "did:ma:owner"
+                                            "kind" "agent"
+                                            "parent" "did:ma:runtime#room-a")
+                          "intent" intent)))
+        (set! mock-signer "did:ma:runtime#passage-x")
+        (define approval
+          (sign (make-map "destination" "did:ma:runtime#room-b"
+                          "checkedAt" 0
+                          "expiresAt" 100
+                          "nonce" "nonce-1"
+                          "attestation" attestation
+                          "texts" (make-map))))
+        (set! mock-signer #f)
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#passage-x",
+            "did:ma:runtime#room-b",
+            Value::list(vec![
+                Value::symbol(":enter"),
+                eval_all("approval", &env).unwrap(),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    // The private admission rule is ownership, not a blanket opening: a
+    // registered exit is presentation, never entry.
+    assert_eq!(
+        eval_str("(traversal-admission-error \"did:ma:stranger\")", &env),
+        "this room is private; no admission rule accepts the passage"
+    );
+    assert!(eval_bool("(map? (claim-ctx \"did:ma:owner\"))", &env));
+    assert_eq!(
+        eval_all("(car (get-prop \"reply-term:1\"))", &env).unwrap(),
+        Value::symbol(":ok")
+    );
+}
+
+/// A private room's refusal reaches the passage as a structured error carrying
+/// the traversal's `traverseId`, so the passage can relay it to the traveller.
+/// A bare text reply leaves the client waiting forever.
+#[test]
+fn room_private_room_refusal_carries_the_traverse_id() {
+    let env = room_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#room-b"));
+    eval_all(
+        r#"
+        (set-prop! "owner" "did:ma:owner")
+        (set-prop! "public" "false")
+        (set! mock-signer "did:ma:stranger")
+        (define intent
+          (sign (make-map "intent" "traverse"
+                          "did" "did:ma:stranger"
+                          "source" "did:ma:runtime#room-a"
+                          "passage" "did:ma:runtime#passage-x"
+                          "traverseId" "tid-2"
+                          "issuedAt" 0
+                          "expiresAt" 100)))
+        (set! mock-signer "did:ma:runtime#room-a")
+        (define attestation
+          (sign (make-map "location" "did:ma:runtime#room-a"
+                          "checkedAt" 0
+                          "child" (make-map "actor" "did:ma:stranger"
+                                            "kind" "agent"
+                                            "parent" "did:ma:runtime#room-a")
+                          "intent" intent)))
+        (set! mock-signer "did:ma:runtime#passage-x")
+        (define approval
+          (sign (make-map "destination" "did:ma:runtime#room-b"
+                          "checkedAt" 0
+                          "expiresAt" 100
+                          "nonce" "nonce-2"
+                          "attestation" attestation
+                          "texts" (make-map))))
+        (set! mock-signer #f)
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#passage-x",
+            "did:ma:runtime#room-b",
+            Value::list(vec![
+                Value::symbol(":enter"),
+                eval_all("approval", &env).unwrap(),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert_eq!(
+        eval_all("(car (get-prop \"reply-term:1\"))", &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(
+        eval_str(
+            "(ctx-text (car (cdr (get-prop \"reply-term:1\"))) \"traverseId\")",
+            &env
+        ),
+        "tid-2"
+    );
+    assert_eq!(
+        eval_str(
+            "(ctx-text (car (cdr (get-prop \"reply-term:1\"))) \"reason\")",
+            &env
+        ),
+        "this room is private; no admission rule accepts the passage"
+    );
+    // The refusal goes to the passage and never carries the room's address.
+    assert!(!eval_bool(
+        "(map-has-key? (car (cdr (get-prop \"reply-term:1\"))) \"destination\")",
+        &env
+    ));
+}
+
+/// The passage relays a structured destination refusal to the traveller by
+/// `traverseId`, so a private room's refusal is visible instead of silent.
+#[test]
+fn passage_relays_a_destination_refusal_to_the_traveller() {
+    let env = exit_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#passage-x"));
+    eval_all(
+        r#"
+        (set-prop! "endpoints" (list "did:ma:runtime#room-a" "did:ma:runtime#room-b"))
+        (set! mock-signer "did:ma:stranger")
+        (define intent
+          (sign (make-map "intent" "traverse"
+                          "did" "did:ma:stranger"
+                          "source" "did:ma:runtime#room-a"
+                          "passage" "did:ma:runtime#passage-x"
+                          "traverseId" "tid-2"
+                          "issuedAt" 0
+                          "expiresAt" 100)))
+        (set! mock-signer #f)
+        (set! traversal-records
+          (make-map "did:ma:stranger"
+            (make-map "intent" intent
+                      "location" "did:ma:runtime#room-a"
+                      "destination" "did:ma:runtime#room-b"
+                      "updatedAt" 0
+                      "expiresAt" 100)))
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#room-b",
+            "did:ma:runtime#passage-x",
+            Value::list(vec![
+                Value::symbol(":error"),
+                eval_all(
+                    r#"(make-map "traverseId" "tid-2" "reason" "this room is private; no admission rule accepts the passage")"#,
+                    &env,
+                )
+                .unwrap(),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:1\")", &env),
+        "did:ma:stranger"
+    );
+    assert_eq!(
+        eval_str(
+            "(ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"traverseId\")",
+            &env
+        ),
+        "tid-2"
+    );
+    assert_eq!(
+        eval_str(
+            "(ctx-text (car (cdr (get-prop \"sent-term:1\"))) \"reason\")",
+            &env
+        ),
+        "this room is private; no admission rule accepts the passage"
+    );
+    // The relay identifies the traversal, not the destination room.
+    assert!(!eval_bool(
+        "(map-has-key? (car (cdr (get-prop \"sent-term:1\"))) \"destination\")",
+        &env
+    ));
 }
 
 /// A locked exit may be opened with the runtime global key, not just its own
@@ -4005,4 +4382,141 @@ fn cose_traversal_end_to_end() {
     );
     eval_all("(on-message child-msg)", &agent).unwrap();
     assert_eq!(eval_str("(node-parent)", &agent), "did:ma:runtime#room-b");
+}
+
+// ── Passages: dynamic endpoints and legacy state ─────────────────────────
+
+/// A passage created before the dynamic endpoint list stored its rooms in the
+/// scalar `entrance` and `exit` props. Loading the current actor must fold
+/// those into `endpoints` and drop the legacy props, or the far end is lost.
+#[test]
+fn passage_migrates_legacy_entrance_and_exit_endpoints() {
+    let env = exit_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#passage-x"));
+    eval_all(
+        r#"
+        (set-prop! "entrance" "did:ma:runtime#room-a")
+        (set-prop! "exit" "did:ma:other-runtime#room-b")
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    eval_all("(on-signal :start)", &env).unwrap();
+
+    assert!(eval_bool(
+        r#"(equal? (endpoints) (list "did:ma:runtime#room-a" "did:ma:other-runtime#room-b"))"#,
+        &env
+    ));
+    assert!(!eval_bool(r#"(has-prop? "entrance")"#, &env));
+    assert!(!eval_bool(r#"(has-prop? "exit")"#, &env));
+}
+
+/// Re-digging from another room registers that room through `:endpoint`. The
+/// migrated legacy endpoints must be kept, never replaced by the new arrival.
+#[test]
+fn passage_endpoint_add_extends_migrated_legacy_endpoints() {
+    let env = exit_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#passage-x"));
+    eval_all(
+        r#"
+        (set-prop! "endpoints" (list "did:ma:runtime#room-a"))
+        (set-prop! "entrance" "did:ma:runtime#room-a")
+        (set-prop! "exit" "did:ma:other-runtime#room-b")
+        "#,
+        &env,
+    )
+    .unwrap();
+    eval_all("(on-signal :start)", &env).unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:third-runtime#concourse",
+            "did:ma:runtime#passage-x",
+            Value::list(vec![
+                Value::symbol(":endpoint"),
+                Value::str("did:ma:third-runtime#concourse"),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert_eq!(
+        eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
+        Value::symbol(":ok")
+    );
+    assert!(eval_bool(
+        r#"(equal? (endpoints)
+                   (list "did:ma:runtime#room-a"
+                         "did:ma:other-runtime#room-b"
+                         "did:ma:third-runtime#concourse"))"#,
+        &env
+    ));
+}
+
+/// A scalar `endpoints` value is one endpoint, not an unreadable string: the
+/// next registration must extend it rather than discard it.
+#[test]
+fn passage_scalar_endpoint_string_is_one_endpoint() {
+    let env = exit_env();
+    ma_scheme_actor::state::set_config(make_config("did:ma:runtime", "did:ma:runtime#passage-x"));
+    eval_all(r#"(set-prop! "endpoints" "did:ma:runtime#room-a")"#, &env).unwrap();
+
+    assert!(eval_bool(
+        r#"(equal? (endpoints) (list "did:ma:runtime#room-a"))"#,
+        &env
+    ));
+
+    env.define(
+        Rc::from("msg"),
+        sample_msg(
+            "did:ma:runtime#room-b",
+            "did:ma:runtime#passage-x",
+            Value::list(vec![
+                Value::symbol(":endpoint"),
+                Value::str("did:ma:runtime#room-b"),
+            ]),
+        ),
+    );
+    eval_all("(on-message msg)", &env).unwrap();
+
+    assert!(eval_bool(
+        r#"(equal? (endpoints) (list "did:ma:runtime#room-a" "did:ma:runtime#room-b"))"#,
+        &env
+    ));
+}
+
+/// A rebind in a room on another runtime must tell the passage it now names
+/// it; otherwise the passage can never select that room as a destination.
+#[test]
+fn room_dig_rebind_notifies_the_passage_endpoint() {
+    let env = room_env();
+    ma_scheme_actor::state::set_config(make_config(
+        "did:ma:other-runtime",
+        "did:ma:other-runtime#concourse",
+    ));
+    eval_all(r#"(set-prop! "owner" "did:ma:owner")"#, &env).unwrap();
+
+    env.define(
+        Rc::from("msg"),
+        rpc_msg("did:ma:owner", "did:ma:other-runtime#concourse", ":dig"),
+    );
+    eval_all(
+        "((find-method :dig) (list \"did:ma:runtime#passage-x\" \"vinduet\") msg)",
+        &env,
+    )
+    .unwrap();
+
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:1\")", &env),
+        "did:ma:runtime#passage-x"
+    );
+    assert_eq!(
+        eval_all("(get-prop \"sent-term:1\")", &env).unwrap(),
+        Value::list(vec![
+            Value::symbol(":endpoint"),
+            Value::str("did:ma:other-runtime#concourse"),
+        ])
+    );
 }

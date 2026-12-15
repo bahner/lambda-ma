@@ -5,11 +5,34 @@
 ; means one lock, never one per player.
 
 (define (owner) (get-prop "owner"))
+
+; Endpoints are a dynamic list of room DID-URLs. A scalar string (an older
+; storage shape) is one endpoint, never an empty list.
+(define (stored-endpoints)
+  (if (has-prop? "endpoints")
+      (let ((value (get-prop "endpoints")))
+        (cond ((null? value) '())
+              ((pair? value) value)
+              ((non-empty-string? value) (list value))
+              (else '())))
+      '()))
+
+; Passages created before dynamic endpoints kept their two rooms in the scalar
+; `entrance` and `exit` props. Fold those into `endpoints` so upgrading a
+; runtime does not strand a passage with no far end.
+(define (legacy-endpoints)
+  (let loop ((values (list (get-prop "entrance") (get-prop "exit")))
+             (acc '()))
+    (cond ((null? values) (reverse acc))
+          ((non-empty-string? (car values))
+           (loop (cdr values) (cons (car values) acc)))
+          (else (loop (cdr values) acc)))))
+
 (define (endpoints)
-  (let ((value (get-prop "endpoints")))
-    (cond ((null? value) '())
-          ((pair? value) value)
-          (else '()))))
+  (let ((stored (stored-endpoints)))
+    (if (and (null? stored) (not (has-prop? "endpoints")))
+        (legacy-endpoints)
+        stored)))
 
 (register-ctx-props! (list "endpoints" "owner" "name" "nick" "description" "locked"))
 
@@ -45,14 +68,36 @@
   (let ((o (owner)))
     (and o (equal? o (msg-from msg)))))
 
-(define (member-endpoint? room)
-  (let loop ((rest (endpoints)))
-    (cond ((null? rest) #f)
-          ((same-actor? (car rest) room) #t)
-          (else (loop (cdr rest))))))
+(define (member-of-endpoints? rest room)
+  (cond ((null? rest) #f)
+        ((same-actor? (car rest) room) #t)
+        (else (member-of-endpoints? (cdr rest) room))))
 
+(define (member-endpoint? room)
+  (member-of-endpoints? (endpoints) room))
+
+; Writing the endpoint list consumes the legacy scalar props, so a later
+; `:endpoint … remove` can never be undone by a stale `entrance`/`exit` value.
 (define (set-endpoints! rooms)
-  (begin (set-prop! "endpoints" rooms) (ma-save-state!)))
+  (begin
+    (set-prop! "endpoints" rooms)
+    (del-prop! "entrance")
+    (del-prop! "exit")
+    (ma-save-state!)))
+
+(define (append-missing-endpoints rooms extra)
+  (let loop ((rest extra) (acc rooms))
+    (cond ((null? rest) acc)
+          ((member-of-endpoints? acc (car rest)) (loop (cdr rest) acc))
+          (else
+           (loop (cdr rest)
+                 (list-append acc (list (canonical-actor (car rest)))))))))
+
+(define (migrate-legacy-endpoints!)
+  (let ((legacy (legacy-endpoints)))
+    (if (null? legacy)
+        #f
+        (set-endpoints! (append-missing-endpoints (stored-endpoints) legacy)))))
 
 (define (add-endpoint! room)
   (if (member-endpoint? room)
@@ -617,3 +662,13 @@
 (define (extend-node-ctx ctx)
   (map-set (map-set ctx "endpoints" (endpoints))
            "locked" (if (locked?) "true" "false")))
+
+; Lifecycle: fold any pre-dynamic endpoint state into `endpoints` on load.
+; The migration persists its own result and is a no-op for current passages.
+(define (on-signal term)
+  (cond ((or (equal? (verb-of term) :init)
+             (equal? (verb-of term) :start))
+         (migrate-legacy-endpoints!))
+        ((equal? (verb-of term) :shutdown)
+         (ma-save-state!))
+        (else #f)))

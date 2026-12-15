@@ -89,11 +89,17 @@ exists.
   to be left and decides what it shows; the destination's policy decides entry.
   One passage is one object, so it has one lock. A room's `public` prop decides
   whether a passage may place a traveller directly; a `redirect` prop names a
-  room for a closed destination. A DID that already holds committed presence is
+  room for a closed destination. The room's owner is always admitted, by direct
+  entry and by a passage approval, so an under-construction room remains
+  reachable to its builder. A DID that already holds committed presence is
   re-admitted because that presence is the claim. `global_key` admits a direct
   entry only; it is daemon-local: set it in the runtime's `ma.yaml`, never over
   CRUD. A room created by `:dig` starts `public: false` ("under construction"),
-  and `:dig` reports the new passage's lock secret.
+  and `:dig` reports the new passage's lock secret. `dig ... back <direction>`
+  is the explicit two-way switch: it installs the return exit in a newly dug
+  room and sends the signed `:exit` request to an existing destination. Without
+  `back`, the dig is one-way: only the source room registers the passage, and
+  no far-side `:exit` request is sent.
 
   `roll-call-children` is the deliberate transient exception. While a
   roll-call is active it is a temporary working map containing children that
