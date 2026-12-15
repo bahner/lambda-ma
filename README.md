@@ -45,8 +45,9 @@ carries a routing prefix (`attributes.routing` and a matching `prefix` prop);
 minted items are virtual members addressed as
 `did:ma:<runtime>#<prefix><id>` and behave as ordinary `/ma/thing/0.0.1`
 children, movable with `hold`/`put`/`take` and recyclable by the faucet owner.
-Name, nick, description, owner, and props live on the faucet class, not on
-individual items.
+Owner and props live on the faucet class, not on individual items. The faucet
+host's own name/nick/description are distinct from the shared item presentation
+(`item-name`, `item-nick`, `item-description`, falling back to the host values).
 
 A passage is one top-level node with known endpoints; a room references it by a
 cosmetic local name in its own `exits` map. A dug passage is named separately by

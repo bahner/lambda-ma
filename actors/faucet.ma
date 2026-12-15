@@ -9,15 +9,17 @@
 ; authoritative child ctx in its own `children` map. Each item presents itself
 ; as an ordinary /ma/thing/0.0.1 node.
 ;
-; Name, nick, description, owner, and props belong to the faucet class, never
-; to an individual item. Every item from a faucet therefore looks the same and
-; is not ownable.
+; Owner and props belong to the faucet class, never to an individual item.
+; The host's own `name`/`nick`/`description` present the faucet; the shared
+; `item-name`/`item-nick`/`item-description` props present its items (falling
+; back to the host values when unset). Every item from a faucet therefore
+; looks the same and is not ownable.
 
 (define FAUCET_PROTOCOL "/ma/faucet/0.0.1")
 
 (define (node-protocol) FAUCET_PROTOCOL)
 
-; Class-wide presentation. Every item from the same faucet shares these.
+; The faucet host's own presentation.
 (define (name)
   (let ((n (get-prop "name")))
     (if n n "faucet")))
@@ -29,6 +31,22 @@
 (define (nick)
   (let ((n (get-prop "nick")))
     (if n n (name))))
+
+; Item presentation is configured separately (`item-name`, `item-nick`,
+; `item-description`) so the faucet host (the tap) and its minted items (the
+; drops) can have different names. Unset item-* props fall back to the host
+; presentation for existing faucets.
+(define (item-name)
+  (let ((n (get-prop "item-name")))
+    (if (non-empty-string? n) n (name))))
+
+(define (item-nick)
+  (let ((n (get-prop "item-nick")))
+    (if (non-empty-string? n) n (item-name))))
+
+(define (item-description)
+  (let ((d (get-prop "item-description")))
+    (if (non-empty-string? d) d (description))))
 
 ; Item records are host state, not a child collection. Protect them (and the
 ; fragment sequence) from :prop so the class cannot accidentally corrupt its
@@ -133,17 +151,18 @@
 ; ── Item ctx and messaging ────────────────────────────────────────────────
 
 ; Items are plain /ma/thing/0.0.1 nodes. Their presentation fields come from
-; the class, so changing the faucet's name/nick/description changes every item
-; at once. `parent` is the target-parent argument, or "" for a departure ctx.
+; the item-* props (falling back to the host presentation), so changing them
+; updates every item at once without renaming the faucet itself. `parent` is
+; the target-parent argument, or "" for a departure ctx.
 (define (item-ctx-for-parent frag target-parent)
   (make-map
     "actor" (item-url frag)
     "kind" "thing"
     "protocol" "/ma/thing/0.0.1"
     "parent" (canonical-actor target-parent)
-    "name" (name)
-    "nick" (nick)
-    "description" (description)
+    "name" (item-name)
+    "nick" (item-nick)
+    "description" (item-description)
     "visible" (node-visible)
     "fixed" #f
     "here" (item-here frag)))
@@ -166,6 +185,28 @@
     frag
     (string-append "faucet items do not support " (symbol->string verb)
                    "; address the faucet class instead")))
+
+; Item presentation props change item ctxs, not this host's child collection.
+; Re-announce every item's ctx to its committed parent so rooms, containers,
+; and held-slot caches see the new name/nick/description immediately.
+(register-ctx-props! (list "item-name" "item-nick" "item-description"))
+
+(define faucet-base-ctx-props-changed! ctx-props-changed!)
+
+(define (item-refresh-parent-ctxs!)
+  (let loop ((entries (map->alist (items-map))))
+    (if (null? entries)
+        #f
+        (let* ((frag (car (car entries)))
+               (parent (item-parent frag)))
+          (if (non-empty-string? parent)
+              (item-send! frag parent (list :parent (item-ctx-for-parent frag parent)))
+              #f)
+          (loop (cdr entries))))))
+
+(define (ctx-props-changed! keys)
+  (faucet-base-ctx-props-changed! keys)
+  (item-refresh-parent-ctxs!))
 
 ; ── Per-item parent handshake ─────────────────────────────────────────────
 
@@ -448,7 +489,7 @@
 (define (item-handle-text-property frag args msg value)
   (if (null? args)
       (item-reply-ok-with msg frag value)
-      (item-reply-error msg frag "faucet items share their class; set it on the faucet")))
+      (item-reply-error msg frag "faucet items share their item presentation; set item-name/item-description on the faucet class")))
 
 (define (item-handle-class-query frag args msg value)
   (item-reply-ok-with msg frag value))
@@ -471,15 +512,15 @@
       (item-reply-error msg frag "usage: :where?")))
 
 (define (item-handle-look frag args msg)
-  (item-reply-ok-with msg frag (string-append (name) "\n" (description))))
+  (item-reply-ok-with msg frag (string-append (item-name) "\n" (item-description))))
 
 (define (item-handle-about frag args msg)
   (item-reply-ok-with
     msg
     frag
     (string-append
-      (name) "\n"
-      (description) "\n"
+      (item-name) "\n"
+      (item-description) "\n"
       "parent: " (item-parent-text frag) "\n"
       "faucet: " (canonical-actor (self)))))
 
@@ -499,11 +540,11 @@
           ((equal? verb :where?) (item-handle-where? frag args msg))
           ((equal? verb :look) (item-handle-look frag args msg))
           ((equal? verb :about) (item-handle-about frag args msg))
-          ((equal? verb :name?) (item-handle-class-query frag args msg (name)))
-          ((equal? verb :nick?) (item-handle-class-query frag args msg (nick)))
-          ((equal? verb :description?) (item-handle-class-query frag args msg (description)))
-          ((equal? verb :name) (item-handle-text-property frag args msg (name)))
-          ((equal? verb :description) (item-handle-text-property frag args msg (description)))
+          ((equal? verb :name?) (item-handle-class-query frag args msg (item-name)))
+          ((equal? verb :nick?) (item-handle-class-query frag args msg (item-nick)))
+          ((equal? verb :description?) (item-handle-class-query frag args msg (item-description)))
+          ((equal? verb :name) (item-handle-text-property frag args msg (item-name)))
+          ((equal? verb :description) (item-handle-text-property frag args msg (item-description)))
           ((equal? verb :hold) (item-handle-hold frag args msg))
           ((equal? verb :set-parent) (item-handle-set-parent frag args msg))
           ((equal? verb :put) (item-handle-put frag args msg))
@@ -616,11 +657,24 @@
               #f)
           (loop (cdr entries))))))
 
+(define (item-announce-all-departures!)
+  (let loop ((entries (map->alist (items-map))))
+    (if (null? entries)
+        #f
+        (let* ((frag (car (car entries)))
+               (parent (item-parent frag)))
+          (if (non-empty-string? parent)
+              (item-send! frag parent (list :parent (item-ctx-for-parent frag "")))
+              #f)
+          (loop (cdr entries))))))
+
 (define (on-signal term)
   (cond ((equal? (verb-of term) :start)
          (begin
            (node-start-handshake!)
            (item-reannounce-all!)))
         ((equal? (verb-of term) :shutdown)
-         (ma-save-state!))
+         (begin
+           (item-announce-all-departures!)
+           (ma-save-state!)))
         (else #f)))

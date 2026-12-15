@@ -4782,6 +4782,106 @@ fn faucet_mint_creates_virtual_thing_items_sharing_class_values() {
 }
 
 #[test]
+fn faucet_item_presentation_is_separate_from_host_and_refreshes_parents() {
+    let env = faucet_setup();
+    eval_all(
+        r#"
+        (set-prop! "name" "Vannkran")
+        (set-prop! "nick" "vannkran")
+        (set-prop! "description" "En vannkran.")
+        (set-prop! "item-name" "Dråpe")
+        (set-prop! "item-nick" "dråpe")
+        (set-prop! "item-description" "En dråpe.")
+        (set-prop! "owner" "did:ma:runtime#room")
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    let (item_url, frag) = faucet_mint(&env, FAUCET_ROOM);
+    assert_eq!(eval_str("(name)", &env), "Vannkran");
+    assert_eq!(
+        eval_str(r#"(ctx-text (cadr (get-prop "sent-term:1")) "name")"#, &env),
+        "Dråpe"
+    );
+    assert_eq!(
+        eval_str(r#"(ctx-text (cadr (get-prop "sent-term:1")) "nick")"#, &env),
+        "dråpe"
+    );
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:1")) "description")"#,
+            &env
+        ),
+        "En dråpe."
+    );
+
+    faucet_commit_item(&env, &item_url, FAUCET_ROOM, Some(ROOM_CHILDREN_CTX.trim()));
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":look")]),
+    );
+    assert_eq!(
+        eval_str(r#"(cadr (get-prop "reply-term:3"))"#, &env),
+        "Dråpe\nEn dråpe."
+    );
+
+    // Changing an item-* prop on the host refreshes every item at its parent.
+    let sent_before = eval_int("(get-prop \"sent-count\")", &env);
+    faucet_send(
+        &env,
+        FAUCET_ROOM,
+        FAUCET_SELF,
+        Value::list(vec![
+            Value::symbol(":prop"),
+            Value::str("item-name"),
+            Value::str("Ny dråpe"),
+        ]),
+    );
+    let sent_n = (sent_before + 1).to_string();
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), sent_before + 1);
+    assert_eq!(
+        eval_str(&format!("(get-prop \"sent-target:{sent_n}\")"), &env),
+        FAUCET_ROOM
+    );
+    assert_eq!(
+        eval_str(&format!("(get-prop \"sent-sender:{sent_n}\")"), &env),
+        frag
+    );
+    assert_eq!(
+        eval_str(
+            &format!(r#"(ctx-text (cadr (get-prop "sent-term:{sent_n}")) "name")"#),
+            &env
+        ),
+        "Ny dråpe"
+    );
+    assert_eq!(eval_str("(name)", &env), "Vannkran");
+
+    // Shutdown announces a departure ctx for every committed item.
+    let sent_before = eval_int("(get-prop \"sent-count\")", &env);
+    eval_all("(on-signal :shutdown)", &env).unwrap();
+    let sent_n = (sent_before + 1).to_string();
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), sent_before + 1);
+    assert_eq!(
+        eval_str(&format!("(get-prop \"sent-target:{sent_n}\")"), &env),
+        FAUCET_ROOM
+    );
+    assert_eq!(
+        eval_str(&format!("(get-prop \"sent-sender:{sent_n}\")"), &env),
+        frag
+    );
+    assert_eq!(
+        eval_str(
+            &format!(r#"(ctx-text (cadr (get-prop "sent-term:{sent_n}")) "parent")"#),
+            &env
+        ),
+        ""
+    );
+}
+
+#[test]
 fn faucet_item_parent_handshake_commits_and_hold_moves_it() {
     let env = faucet_setup();
     eval_all(r#"(set-prop! "owner" "did:ma:runtime#room")"#, &env).unwrap();
@@ -5078,6 +5178,22 @@ fn faucet_item_recycle_is_owner_only_and_class_values_are_shared() {
         "Gold doubloon\nA shiny gold coin."
     );
     assert_eq!(eval_str(r#"(get-prop "reply-sender:4")"#, &env), frag);
+    // Renaming the class refreshed the item ctx at its committed parent.
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:2\")", &env),
+        "did:ma:alice"
+    );
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:2")) "parent")"#,
+            &env
+        ),
+        "did:ma:alice"
+    );
+    assert_eq!(
+        eval_str(r#"(ctx-text (cadr (get-prop "sent-term:2")) "name")"#, &env),
+        "Gold doubloon"
+    );
 
     // A non-owner cannot recycle the item.
     faucet_send(
@@ -5109,13 +5225,13 @@ fn faucet_item_recycle_is_owner_only_and_class_values_are_shared() {
     );
     assert_eq!(eval_str(r#"(get-prop "reply-sender:6")"#, &env), frag);
     assert_eq!(
-        eval_str("(get-prop \"sent-target:2\")", &env),
+        eval_str("(get-prop \"sent-target:3\")", &env),
         "did:ma:alice"
     );
-    assert_eq!(eval_str(r#"(get-prop "sent-sender:2")"#, &env), frag);
+    assert_eq!(eval_str(r#"(get-prop "sent-sender:3")"#, &env), frag);
     assert_eq!(
         eval_str(
-            r#"(ctx-text (cadr (get-prop "sent-term:2")) "parent")"#,
+            r#"(ctx-text (cadr (get-prop "sent-term:3")) "parent")"#,
             &env
         ),
         ""

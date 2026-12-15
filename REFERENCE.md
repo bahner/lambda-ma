@@ -178,8 +178,11 @@ protocol `/ma/faucet/0.0.1` and kind `thing` so rooms admit it as a movable
 thing. A faucet entity is a routing host: its entity `attributes.routing` declares a prefix such as `gold-`, and
 the same string must be stored in the class `prefix` prop (runtime attributes
 are not injected into plugin config). Configure the class with `:prop`:
-`prefix`, `name`, `nick`, `description`, and `owner` as appropriate. Without a
-prefix, `:mint` refuses.
+`prefix`, `name`, `nick`, `description`, `item-name`, `item-nick`,
+`item-description`, and `owner` as appropriate. `name`/`nick`/`description` are
+the faucet host's own presentation; the item presentation props describe its
+virtual items and fall back to the host values when unset. Without a prefix,
+`:mint` refuses.
 
 Items are virtual members of the host: fragment `<prefix><id>` with address
 `did:ma:<runtime>#<prefix><id>`. They have no `EntityNode`, mailbox or state of
@@ -204,14 +207,16 @@ Class verbs:
 
 Inherited thing/node verbs (`:owner`, `:claim`, `:prop`, `:look`, `:hold`,
 `:recycle`, …) address the faucet class entity itself. Every item shares the
-class `name`, `nick`, and `description`; item-targeted `:look`, `:about`,
-`:name?`, `:nick?`, `:description?` return those class values. Items are not
-ownable: item-targeted `:owner`, `:owner?`, `:claim`, `:prop`, `:behaviour`,
-`:set-recovery-secret`, `:ctx`, and `:children?` reply with an error directing
-the caller to the class.
+item presentation (`item-name`, `item-nick`, `item-description`, falling back
+to the host `name`, `nick`, and `description`); item-targeted `:look`, `:about`,
+`:name?`, `:nick?`, `:description?` return those values. Changing presentation
+props re-announces every item ctx to its committed parent so room/container
+child snapshots update. Items are not ownable: item-targeted `:owner`,
+`:owner?`, `:claim`, `:prop`, `:behaviour`, `:set-recovery-secret`, `:ctx`, and
+`:children?` reply with an error directing the caller to the class.
 
 An item ctx has `actor` (item DID-URL), `kind: "thing"`,
-`protocol: "/ma/thing/0.0.1"`, `parent`, the class `name`/`nick`/`description`,
+`protocol: "/ma/thing/0.0.1"`, `parent`, the item `name`/`nick`/`description`,
 class `visible`, `fixed: #f`, and `here`. Items support the normal thing
 handshake and transfer verbs, dispatched by `msg.to` and answered as the item:
 
@@ -229,6 +234,9 @@ handshake and transfer verbs, dispatched by `msg.to` and answered as the item:
 | `:roll-call-child`, `:phone-home`, `:report-parent` | Standard handshake refresh and repair. |
 
 `:event` broadcasts and unknown verbs aimed at an item are ignored. On
+`:shutdown`, the host announces a departure ctx (`parent: ""`) for every
+committed item to its parent, so deleting the host does not leave stale child
+entries behind. On
 `:start`, the host clears interrupted move targets and re-announces each item
 to its committed parent, mirroring `node-start-handshake!`.
 

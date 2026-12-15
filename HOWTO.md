@@ -84,9 +84,12 @@ entities:
     acl: open
     init: |
       (set-init-prop! "prefix" "gold-")
-      (set-init-prop! "name" "Gold coin")
-      (set-init-prop! "nick" "gold")
-      (set-init-prop! "description" "A shiny gold coin.")
+      (set-init-prop! "name" "Gold faucet")
+      (set-init-prop! "nick" "faucet")
+      (set-init-prop! "description" "A faucet of gold coins.")
+      (set-init-prop! "item-name" "Gold coin")
+      (set-init-prop! "item-nick" "gold")
+      (set-init-prop! "item-description" "A shiny gold coin.")
 ```
 
 Claim the faucet entity if you want only its owner to mint, then mint an item.
@@ -101,9 +104,12 @@ full virtual DID-URL:
 
 Items look and behave like ordinary things: `look gold`, `hold gold`, put it in
 a container, take it out again, and recycle it (faucet owner only). An item has
-no per-item props or ownership; change `name`, `nick`, or `description` on the
-faucet class. Containers prune dead local children, so use a runtime with the
-routing-aware `ma_entity_exists?` (v0.7.13 or newer).
+no per-item props or ownership; change the shared item presentation with
+`item-name`, `item-nick`, or `item-description` on the faucet class (the
+faucet's own `name`/`nick`/`description` stay separate). Changing them
+re-announces each item ctx to its committed parent. Containers prune dead local
+children, so use a runtime with the routing-aware `ma_entity_exists?`
+(v0.7.13 or newer).
 
 ## Lock a container
 
