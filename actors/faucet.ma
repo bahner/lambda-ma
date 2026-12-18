@@ -250,13 +250,20 @@
            (item-announce-parent! frag))
           (else #f))))
 
-(define (item-same-room-as-parent? frag did)
+; Does `did` appear in the cached children map of the item's parent room?
+; This is the same room snapshot :hold already trusts; it is false for a
+; non-room parent, so a held item never authorises a third party this way.
+(define (item-room-has-child? frag did)
   (let ((pctx (item-parent-ctx frag)))
-    (or (not (equal? (ctx-text pctx "kind") "room"))
-        (let loop ((ctxs (map-values (map-ref pctx "children" (make-map)))))
-          (cond ((null? ctxs) #f)
-                ((same-actor? (ctx-text (car ctxs) "actor") did) #t)
-                (else (loop (cdr ctxs))))))))
+    (and (equal? (ctx-text pctx "kind") "room")
+         (let loop ((ctxs (map-values (map-ref pctx "children" (make-map)))))
+           (cond ((null? ctxs) #f)
+                 ((same-actor? (ctx-text (car ctxs) "actor") did) #t)
+                 (else (loop (cdr ctxs))))))))
+
+(define (item-same-room-as-parent? frag did)
+  (or (not (equal? (ctx-text (item-parent-ctx frag) "kind") "room"))
+      (item-room-has-child? frag did)))
 
 (define (item-apply-parent-ctx frag ctx)
   (let* ((rec (item-record frag))
@@ -359,6 +366,9 @@
 (define (item-transfer-caller-authorised? frag did msg)
   (or (same-actor? (msg-from msg) (item-parent frag))
       (equal? (item-parent frag) "")
+      ; Items are not ownable, so an item lying in a room has no owner to
+      ; defend it: any occupant of that room may move it, exactly like :hold.
+      (item-room-has-child? frag (msg-from msg))
       (and (non-empty-string? (owner))
            (equal? (owner) did)
            (equal? (msg-from msg) (owner)))
@@ -424,7 +434,7 @@
                                             "requestor" caller
                                             "item" (item-url frag)
                                             "container" container)))
-                    (ma-send! (root) (list :put-request put-ctx))
+                    (item-send! frag (root) (list :put-request put-ctx))
                     (item-reply-ok-with msg frag id))))))))
 
 (define (item-handle-take frag args msg)

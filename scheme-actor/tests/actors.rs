@@ -5190,6 +5190,52 @@ fn faucet_item_put_and_take_use_root_relays() {
 }
 
 #[test]
+fn faucet_item_put_is_allowed_for_room_occupant() {
+    let env = faucet_setup();
+    // The faucet class belongs to the room, not to Alice: she has no per-item
+    // ownership, only her presence in the item's parent room.
+    eval_all(r#"(set-prop! "owner" "did:ma:runtime#room")"#, &env).unwrap();
+    let (item_url, frag) = faucet_mint(&env, FAUCET_ROOM);
+    faucet_commit_item(&env, &item_url, FAUCET_ROOM, Some(ROOM_CHILDREN_CTX.trim()));
+
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        &item_url,
+        Value::list(vec![Value::symbol(":put"), Value::str(FAUCET_CONTAINER)]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:3"))"#, &env).unwrap(),
+        Value::symbol(":ok")
+    );
+    assert_eq!(
+        eval_str("(get-prop \"sent-target:2\")", &env),
+        "did:ma:runtime#root"
+    );
+    assert_eq!(eval_str("(get-prop \"sent-sender:2\")", &env), frag);
+    assert_eq!(
+        eval_str(
+            r#"(ctx-text (cadr (get-prop "sent-term:2")) "requestor")"#,
+            &env
+        ),
+        "did:ma:alice"
+    );
+
+    // Bob is not a child of the item's parent room, so he may not put it.
+    faucet_send(
+        &env,
+        "did:ma:bob",
+        &item_url,
+        Value::list(vec![Value::symbol(":put"), Value::str(FAUCET_CONTAINER)]),
+    );
+    assert_eq!(
+        eval_all(r#"(car (get-prop "reply-term:4"))"#, &env).unwrap(),
+        Value::symbol(":error")
+    );
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 2);
+}
+
+#[test]
 fn faucet_item_set_parent_requires_current_parent() {
     let env = faucet_setup();
     let (item_url, frag) = faucet_mint(&env, "did:ma:alice");

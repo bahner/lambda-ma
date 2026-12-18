@@ -236,8 +236,8 @@ handshake and transfer verbs, dispatched by `msg.to` and answered as the item:
 | `:here <room>` | Parent-only room location cascade. |
 | `:where?`, `:parent?`, `:look`, `:about`, `:name?`, `:nick?`, `:description?` | Presentation and placement queries. |
 | `:hold` | Same-room gate from the cached room `parent-ctx` children; proposes the caller as parent. |
-| `:set-parent <parent> [ctx-map]` | Current-parent/owner/root relocation; optional ctx-map follows the node shape. |
-| `:put` | Avatar-initiated put relay, or root-relayed put-ctx that proposes the container. |
+| `:set-parent <parent> [ctx-map]` | Current-parent/owner/root relocation, or any occupant of the item's parent room; optional ctx-map follows the node shape. |
+| `:put` | Avatar-initiated put relay (from the current parent, an occupant of the item's parent room, the class owner, or root), or root-relayed put-ctx that proposes the container. |
 | `:take <take-ctx>` | Root-relayed take from the current container; proposes the requestor as holder. |
 | `:recycle` | Faucet-owner only (directly or via a room relay); removes the record and sends an item departure ctx (`parent: ""`) to the old parent. |
 | `:roll-call-child`, `:phone-home`, `:report-parent` | Standard handshake refresh and repair. |

@@ -422,7 +422,10 @@ parent can re-admit items it lost from `children`. Changing any of these present
 item ctx to its committed parent; `on-signal :shutdown` sends a departure
 (`parent: ""`) for every committed item. A routing host sends and replies as a
 virtual member with `ma-send-as!` / `ma-reply-as!`, whose sender argument is
-the bare member fragment (never a full DID-URL).
+the bare member fragment (never a full DID-URL). Items are not ownable, so an
+item lying in a room has no owner to defend it: any occupant of that room may
+`:put` or `:set-parent` it, using the same cached room `children` snapshot
+`:hold` trusts, while a held item still requires its current holder.
 
 ## Scheme actor
 
