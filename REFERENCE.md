@@ -603,6 +603,13 @@ emotes, ambient narration, movement, and completed transfer narration to present
 bare DIDs. `[:print, text]` is only a direct, non-broadcast notice. A technical
 bare `:ok` may acknowledge an action, but it is not narrative output.
 
+Every node kind inherits a default `:event` handler from `/ma/node/0.0.1`. It
+calls the overridable hook `(node-on-event event args msg)`, where `event` is
+the event name and `args` is the payload after it — `[:event, :say, ctx, text]`
+invokes `(node-on-event :say (list ctx text) msg)`. The default implementation
+is a no-op, so any node (thing, container, agent, trigger, …) can react to room
+events simply by defining `node-on-event` in its behaviour.
+
 ## Build
 
 ```sh

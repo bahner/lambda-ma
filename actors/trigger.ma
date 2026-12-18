@@ -641,12 +641,11 @@
 ; departure and "welcome back, N visits" rules keep working across sessions.
 ; trigger-state persists too, so a `once` rule fires once ever per DID, not
 ; once per visit.
-(set-cmd-method! :event
-  (lambda (args msg)
-    (let ((name (normalise-name (arg-at-or-false args 0))))
-      (if (non-empty-string? name)
-          (count-broadcast! name (cdr args) msg)
-          #f))))
+(define (node-on-event event args msg)
+  (let ((name (normalise-name event)))
+    (if (non-empty-string? name)
+        (count-broadcast! name args msg)
+        #f)))
 
 ; ── Counter verbs ───────────────────────────────────────────────────────────
 

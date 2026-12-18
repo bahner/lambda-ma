@@ -2741,6 +2741,49 @@ mod tests {
     }
 
     #[test]
+    fn node_event_dispatches_to_overridable_hook() {
+        let env = thing_env();
+        let ctx = eval_all(
+            r#"(make-map "actor" "did:ma:alice" "protocol" "/ma/agent/0.0.1")"#,
+            &env,
+        )
+        .unwrap();
+        env.define(
+            Rc::from("event-msg"),
+            Value::Msg(sample_term_msg(
+                "did:ma:runtime#room",
+                "did:ma:runtime#lamp",
+                Value::list(vec![
+                    Value::symbol(":event"),
+                    Value::symbol(":say"),
+                    ctx,
+                    Value::str("abrakadabra"),
+                ]),
+            )),
+        );
+
+        // Default node hook is a no-op.
+        eval_all("(on-message event-msg)", &env).unwrap();
+        assert!(eval_bool("(not (get-prop \"heard\"))", &env));
+
+        eval_all(
+            r#"
+            (define (node-on-event event args msg)
+              (if (equal? event :say)
+                  (begin
+                    (set-prop! "heard" (arg-at-or-false args 1))
+                    (set-prop! "heard-actor" (ctx-text (arg-at-or-false args 0) "actor")))
+                  #f))
+            "#,
+            &env,
+        )
+        .unwrap();
+        eval_all("(on-message event-msg)", &env).unwrap();
+        assert_eq!(eval_str("(get-prop \"heard\")", &env), "abrakadabra");
+        assert_eq!(eval_str("(get-prop \"heard-actor\")", &env), "did:ma:alice");
+    }
+
+    #[test]
     fn movable_and_exit_methods_are_categorised() {
         let thing = thing_env();
         install_send_reply_recorders(&thing);

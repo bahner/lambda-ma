@@ -1448,6 +1448,20 @@
                       (list :did-ctx ctx)))
         #f)))
 
+; ── Room event hook ────────────────────────────────────────────────────────
+; Rooms broadcast world events to every child as [:event, <name>, <args…>].
+; Every node kind receives them by default and may react by overriding this
+; hook; the base implementation is a no-op. `args` holds the payload after
+; the event name, so [:event, :say, ctx, text] calls
+; (node-on-event :say (list ctx text) msg).
+(define (node-on-event event args msg) #f)
+
+(set-internal-rpc-method! :event
+  (lambda (args msg)
+    (node-on-event (arg-at-or-false args 0)
+                   (if (pair? args) (cdr args) '())
+                   msg)))
+
 (set-meta-method! :parent handle-node-parent)
 (set-rpc-method! :parent? handle-node-parent?)
 (set-rpc-method! :children? handle-node-children?)
