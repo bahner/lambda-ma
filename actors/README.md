@@ -125,7 +125,10 @@ faucet records their `parent`, `pending-parent`, `here`, and `parent-ctx` in its
 ctx in its own `children` map. Items present as `/ma/thing/0.0.1` nodes and
 support the normal parent handshake, `:hold`, `:set-parent`, `:put`, `:take`,
 `:here`, `:where?`, `:roll-call-child`, `:phone-home`, and owner-only
-`:recycle`. Every item shares the item presentation (`item-name`, `item-nick`,
+`:recycle`. The class's own `:phone-home` also repairs every item handshake,
+re-announcing committed items and re-proposing pending ones, which recovers
+items a parent no longer lists in `children`. Every item shares the item
+presentation (`item-name`, `item-nick`,
 `item-description`, falling back to the faucet host's `name`, `nick`,
 `description`), is not ownable, and refuses class-only verbs such as `:owner`,
 `:claim`, and `:prop`. Changing presentation props re-announces each item ctx

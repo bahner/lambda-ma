@@ -601,7 +601,31 @@
           (loop (cdr entries)
                 (map-set acc (item-url frag) (item-ctx-for-parent frag (item-parent frag))))))))
 
+; A lost item keeps its placement record here even when its recorded parent
+; no longer has it in `children` (e.g. an interrupted transfer or a parent
+; recreated without it). The class-level phone-home repairs every item's
+; handshake as well as its own, so each item re-announces or re-proposes to
+; its recorded target and the authoritative parent re-admits it.
+(define (repair-all-item-handshakes!)
+  (let loop ((entries (map->alist (items-map))))
+    (if (null? entries)
+        #f
+        (begin
+          (item-repair-parent-handshake! (car (car entries)))
+          (loop (cdr entries))))))
+
+(define (handle-faucet-phone-home! args msg)
+  (cond ((not (null? args))
+         (reply-error msg "usage: :phone-home"))
+        (else
+         (begin
+           (node-repair-parent-handshake!)
+           (repair-all-item-handshakes!)
+           (reply-ok msg)))))
+
 (set-cmd-method! :mint mint!)
+
+(set-internal-rpc-method! :phone-home handle-faucet-phone-home!)
 
 (set-rpc-method! :items?
   (lambda (args msg)

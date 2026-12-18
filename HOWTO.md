@@ -107,7 +107,17 @@ a container, take it out again, and recycle it (faucet owner only). An item has
 no per-item props or ownership; change the shared item presentation with
 `item-name`, `item-nick`, or `item-description` on the faucet class (the
 faucet's own `name`/`nick`/`description` stay separate). Changing them
-re-announces each item ctx to its committed parent. Containers prune dead local
+re-announces each item ctx to its committed parent. If an item has gone missing
+from its parent's `children` (for example after an interrupted transfer), ask
+the faucet to repair all item handshakes; each item is re-announced or
+re-proposed to its recorded parent:
+
+```text
+@runtime#gold-faucet:phone-home
+@runtime#gold-faucet:items?
+```
+
+Containers prune dead local
 children, so use a runtime with the routing-aware `ma_entity_exists?`
 (v0.7.13 or newer).
 

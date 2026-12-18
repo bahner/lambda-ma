@@ -212,6 +212,7 @@ Class verbs:
 | `:mint` | Creates one item, records `pending-parent = msg.from`, announces `:parent` as the item, and replies `[:ok, <item-did-url>]`. Owner-only once the faucet is claimed; unowned faucets accept any caller. |
 | `:items?` | Replies with a map from item DID-URL to its current thing ctx. |
 | `:prefix?` | Replies with the configured prefix. |
+| `:phone-home` | Repairs the class handshake and every item handshake: each committed item re-announces `:parent` to its recorded parent, and each item with a pending target re-proposes to it. This recovers items a parent lost from its `children` (and items still recorded under an avatar after an interrupted transfer). |
 
 Inherited thing/node verbs (`:owner`, `:claim`, `:prop`, `:look`, `:hold`,
 `:recycle`, …) address the faucet class entity itself. Every item shares the
@@ -246,7 +247,10 @@ handshake and transfer verbs, dispatched by `msg.to` and answered as the item:
 committed item to its parent, so deleting the host does not leave stale child
 entries behind. On
 `:start`, the host clears interrupted move targets and re-announces each item
-to its committed parent, mirroring `node-start-handshake!`.
+to its committed parent, mirroring `node-start-handshake!`. The class-level
+`:phone-home` applies the same per-item repair on demand while running:
+committed items re-announce to their parent and pending ones re-propose to
+their pending target, so a parent can be asked to re-admit a lost item.
 
 Example bootstrap entity:
 

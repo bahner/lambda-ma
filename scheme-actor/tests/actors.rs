@@ -4611,8 +4611,13 @@ fn faucet_mint(env: &Rc<ma_scheme_actor::env::Env>, requester: &str) -> (String,
         FAUCET_SELF,
         Value::list(vec![Value::symbol(":mint")]),
     );
-    let item_url = eval_str(r#"(car (cdr (get-prop "reply-term:1")))"#, env);
-    let frag = eval_str(r#"(get-prop "sent-sender:1")"#, env);
+    let replies = eval_int("(get-prop \"reply-count\")", env);
+    let sent = eval_int("(get-prop \"sent-count\")", env);
+    let item_url = eval_str(
+        &format!(r#"(car (cdr (get-prop "reply-term:{replies}")))"#),
+        env,
+    );
+    let frag = eval_str(&format!(r#"(get-prop "sent-sender:{sent}")"#), env);
     (item_url, frag)
 }
 
@@ -4878,6 +4883,83 @@ fn faucet_item_presentation_is_separate_from_host_and_refreshes_parents() {
             &env
         ),
         ""
+    );
+}
+
+#[test]
+fn faucet_phone_home_repairs_every_item_handshake() {
+    let env = faucet_setup();
+    eval_all(r#"(del-prop! "owner")"#, &env).unwrap();
+    let (room_item_url, room_frag) = faucet_mint(&env, FAUCET_ROOM);
+    faucet_commit_item(&env, &room_item_url, FAUCET_ROOM, None);
+    let (held_url, held_frag) = faucet_mint(&env, "did:ma:alice");
+    faucet_commit_item(&env, &held_url, "did:ma:alice", None);
+    // A mint still waiting for its commit keeps pending-parent = requester.
+    let (_pending_url, pending_frag) = faucet_mint(&env, "did:ma:bob");
+
+    // A committed item is re-announced to its recorded parent, and one still
+    // waiting for its proposal is re-proposed there instead of silently lost.
+    let sent_before = eval_int("(get-prop \"sent-count\")", &env);
+    let replies_before = eval_int("(get-prop \"reply-count\")", &env);
+    faucet_send(
+        &env,
+        "did:ma:alice",
+        FAUCET_SELF,
+        Value::list(vec![Value::symbol(":phone-home")]),
+    );
+    assert_eq!(
+        eval_int("(get-prop \"reply-count\")", &env),
+        replies_before + 1
+    );
+    assert_eq!(
+        eval_all(
+            &format!(r#"(get-prop "reply-term:{}")"#, replies_before + 1),
+            &env
+        )
+        .unwrap(),
+        Value::symbol(":ok")
+    );
+    assert_eq!(eval_int("(get-prop \"sent-count\")", &env), sent_before + 3);
+
+    let mut pairs = Vec::new();
+    for offset in 1..=3 {
+        let n = (sent_before + offset).to_string();
+        pairs.push((
+            eval_str(&format!("(get-prop \"sent-target:{n}\")"), &env),
+            eval_str(&format!("(get-prop \"sent-sender:{n}\")"), &env),
+            eval_str(
+                &format!(r#"(ctx-text (cadr (get-prop "sent-term:{n}")) "parent")"#),
+                &env,
+            ),
+        ));
+    }
+    assert!(pairs.contains(&(
+        FAUCET_ROOM.to_string(),
+        room_frag.clone(),
+        FAUCET_ROOM.to_string()
+    )));
+    assert!(pairs.contains(&(
+        "did:ma:alice".to_string(),
+        held_frag.clone(),
+        "did:ma:alice".to_string()
+    )));
+    assert!(pairs.contains(&(
+        "did:ma:bob".to_string(),
+        pending_frag.clone(),
+        "did:ma:bob".to_string()
+    )));
+    // Committed items keep their parent; repair never invents a relationship.
+    assert_eq!(
+        faucet_item_value(&env, &room_frag, "(item-parent frag)"),
+        Value::str(FAUCET_ROOM)
+    );
+    assert_eq!(
+        faucet_item_value(&env, &held_frag, "(item-parent frag)"),
+        Value::str("did:ma:alice")
+    );
+    assert_eq!(
+        faucet_item_value(&env, &pending_frag, "(item-pending-parent frag)"),
+        Value::str("did:ma:bob")
     );
 }
 

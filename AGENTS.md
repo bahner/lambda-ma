@@ -416,7 +416,9 @@ class; item-targeted `:owner`, `:claim`, `:prop`, and `:behaviour` are refused.
 The faucet host's own presentation comes from `name`/`nick`/`description`;
 items share separate `item-name`/`item-nick`/`item-description` props (falling
 back to the host presentation when unset), so the faucet and its items can be
-named differently. Changing any of these presentation props re-announces every
+named differently. The class-level `:phone-home` repairs the host handshake
+and iterates every item record, re-announcing or re-proposing each item so a
+parent can re-admit items it lost from `children`. Changing any of these presentation props re-announces every
 item ctx to its committed parent; `on-signal :shutdown` sends a departure
 (`parent: ""`) for every committed item. A routing host sends and replies as a
 virtual member with `ma-send-as!` / `ma-reply-as!`, whose sender argument is
