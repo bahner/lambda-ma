@@ -6086,12 +6086,12 @@ mod tests {
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         config.insert("self".to_string(), "did:ma:runtime#root".to_string());
         config.insert("root".to_string(), "did:ma:runtime#root".to_string());
-        config.insert("start".to_string(), "did:ma:runtime#concourse".to_string());
         config.insert(
             "scheduler".to_string(),
             "did:ma:runtime#scheduler".to_string(),
         );
         crate::state::set_config(config);
+        eval_all("(set-prop! \"start\" \"did:ma:runtime#concourse\")", &env).unwrap();
         env.define(
             Rc::from("msg"),
             Value::Msg(sample_msg("did:ma:caller", "did:ma:runtime#root")),
@@ -6132,7 +6132,6 @@ mod tests {
         fragment_config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         fragment_config.insert("self".to_string(), "did:ma:runtime#root".to_string());
         fragment_config.insert("root".to_string(), "did:ma:runtime#root".to_string());
-        fragment_config.insert("start".to_string(), "did:ma:runtime#concourse".to_string());
         fragment_config.insert("scheduler".to_string(), "#scheduler".to_string());
         crate::state::set_config(fragment_config);
 
@@ -6158,8 +6157,8 @@ mod tests {
         let mut config = std::collections::HashMap::new();
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         config.insert("self".to_string(), "did:ma:runtime#root".to_string());
-        config.insert("start".to_string(), "did:ma:runtime#concourse".to_string());
         crate::state::set_config(config);
+        eval_all("(set-prop! \"start\" \"did:ma:runtime#concourse\")", &env).unwrap();
         env.define(
             Rc::from("msg"),
             Value::Msg(sample_msg("did:ma:caller", "did:ma:runtime#root")),
@@ -6207,6 +6206,32 @@ mod tests {
     }
 
     #[test]
+    fn root_enter_treats_invalid_start_prop_as_unset() {
+        let env = root_actor_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#root".to_string());
+        crate::state::set_config(config);
+        eval_all(r#"(set-prop! "start" "not-a-did-url")"#, &env).unwrap();
+        env.define(
+            Rc::from("msg"),
+            Value::Msg(sample_msg("did:ma:caller", "did:ma:runtime#root")),
+        );
+
+        eval_all(
+            "((find-method :enter) (list (make-map \"traverseId\" \"t1\")) msg)",
+            &env,
+        )
+        .unwrap();
+
+        assert_eq!(
+            eval_all("(car (get-prop \"reply-term:1\"))", &env).unwrap(),
+            Value::symbol(":deny")
+        );
+    }
+
+    #[test]
     fn root_registers_local_full_actor_and_sends_its_runtime_ctx() {
         let env = root_actor_env();
         install_send_reply_recorders(&env);
@@ -6214,12 +6239,12 @@ mod tests {
         config.insert("runtime".to_string(), "did:ma:runtime".to_string());
         config.insert("self".to_string(), "did:ma:runtime#root".to_string());
         config.insert("root".to_string(), "did:ma:runtime#root".to_string());
-        config.insert("start".to_string(), "did:ma:runtime#concourse".to_string());
         config.insert(
             "scheduler".to_string(),
             "did:ma:runtime#scheduler".to_string(),
         );
         crate::state::set_config(config);
+        eval_all("(set-prop! \"start\" \"did:ma:runtime#concourse\")", &env).unwrap();
         env.define(
             Rc::from("msg"),
             Value::Msg(sample_msg("did:ma:runtime#lamp", "did:ma:runtime#root")),

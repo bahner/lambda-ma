@@ -32,6 +32,10 @@
   (let ((value (ma-get-config-key key)))
     (if (is-did-url? value) value #f)))
 
+(define (root-start-room)
+  (let ((value (get-prop "start")))
+    (if (is-did-url? value) value #f)))
+
 (define ROOT_SUBSCRIBERS_KEY "subscribers")
 
 (define (root-subscribers)
@@ -46,7 +50,7 @@
 
 (define (runtime-ctx-base)
   (let ((root-url (root-service-ref "root"))
-        (entrance (root-service-ref "start"))
+        (entrance (root-start-room))
         (scheduler (root-service-ref "scheduler")))
     (if (and (equal? root-url (string-append (runtime) "#root"))
              (is-did-url? entrance)
@@ -84,13 +88,14 @@
         (reply-error msg "usage: :ctx?"))))
 
 ; Root is not a place a traveller can be: it has no children, never commits
-; presence, and never answers `:ok`. Every entry is redirected to the configured
-; "start" room. A runtime with no start room refuses rather than inventing one.
+; presence, and never answers `:ok`. Every entry is redirected to the room in
+; root's `start` prop. A runtime with no valid start room refuses rather than
+; inventing one.
 (set-rpc-method! :enter
   (lambda (args msg)
     (if (or (null? args) (not (map? (car args))))
         (reply-error msg "enter requires a movement ctx")
-        (let ((room (root-service-ref "start")))
+        (let ((room (root-start-room)))
           (if room
               (ma-reply! msg (list :entrance room))
               (ma-reply! msg (list :deny "root has no start room configured")))))))

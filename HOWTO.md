@@ -44,15 +44,18 @@ room target from root or known bootstrap state and enter it directly:
 @runtime#concourse:enter {name: "Visitor", nick: "Visitor"}
 ```
 
-Without a known room address, enter root instead — it always redirects to a
-room:
+Without a known room address, enter root instead — it redirects to the room in
+root's `start` entity prop (the bootstrap sets `#concourse`):
 
 ```text
 @runtime#root:enter
 ```
 
-Root replies `[:entrance, <room>]`; enter that room directly. The client
-supplies the presence ctx for you.
+Root replies `[:entrance, <room>]`, or `[:deny, reason]` when `start` is absent
+or invalid; enter that room directly. The client supplies the presence ctx for
+you. Set `start` with the ordinary node prop verb, for example
+`@runtime#root:prop start did:ma:<runtime>#other`; ownership gates the write
+like any other node.
 
 The room's reply is the current DID ctx. Plain focused commands and direct
 methods both address that confirmed room; there is no intermediate actor.

@@ -27,14 +27,16 @@ The zscheme repository owns the Operator-side `stdlib.zscheme`, `runtime.zscheme
 Lambda-ma owns the actor behaviours and wire contract, not duplicate client-library
 sources.
 
-The bootstrap creates `#root`, `#scheduler`, and `#concourse`.
-`#root :ctx?` publishes the runtime ctx with `runtime`, `root`, `entrance`, an
-optional `scheduler`, and a revision. A bare DID enters a room directly with
-`:enter`; the room replies with the committed DID ctx.
+The bootstrap creates `#root`, `#scheduler`, and `#concourse`, and sets root's
+`start` entity prop to `#concourse`. `#root :ctx?` publishes the runtime ctx
+with `runtime`, `root`, `entrance` (derived from the `start` prop), an optional
+`scheduler`, and a revision. A bare DID enters a room directly with `:enter`;
+the room replies with the committed DID ctx.
 
 A client that has no room address yet sends `:enter` to `#root`, which always
-replies `[:entrance, <room>]` naming a room to enter — the configured `start`
-room by default. Root never admits anyone itself.
+replies `[:entrance, <room>]` naming the room in root's optional `start` entity
+prop (a full DID-URL), or `[:deny, reason]` when it is absent or invalid. Root
+never admits anyone itself.
 
 Claimed containers support owner-controlled locks. An owner may use `:lock` or
 `:unlock`; `:lock <secret>` additionally grants anyone with that secret access

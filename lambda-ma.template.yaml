@@ -31,6 +31,9 @@ runtime:
     root:
       kind: /ma/root/0.0.1
       acl: open
+      init: |
+        (set-init-prop! "start" (string-append (ma-get-config-key "runtime") "#concourse"))
+        (ma-save-state!)
 
     concourse:
       kind: /ma/room/0.0.1

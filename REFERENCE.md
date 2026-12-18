@@ -10,7 +10,10 @@ normative interoperability profile is
 ## Bootstrap
 
 The generated bootstrap contains `#root`, `#scheduler`, and the initial
-`#concourse` room. `#root` is the only parentless lambda-ma node.
+`#concourse` room. `#root` is the only parentless lambda-ma node. The bootstrap
+sets root's optional `start` entity prop to `#concourse`; set it with the
+ordinary node `:prop start <did-url>` verb (owner-gated when root is owned, open
+while unowned).
 
 `#root :ctx?` returns the runtime ctx:
 
@@ -24,9 +27,12 @@ The generated bootstrap contains `#root`, `#scheduler`, and the initial
 }
 ```
 
-`root` and `entrance` are full DID-URLs. `scheduler` is present only when the
-runtime advertises one. `rev` increases when a published value changes, so a
-repeated announcement of the same ctx is accepted unchanged. The same ctx is
+`root` and `entrance` are full DID-URLs. `entrance` is derived from root's
+`start` prop; an absent or invalid value leaves the runtime ctx unavailable, so
+`:ctx?` replies `[:error, reason]`. Root is pull-only: changing a prop does not
+push a fresh runtime ctx to registered actors. `scheduler` is present only when
+the runtime advertises one. `rev` increases when a published value changes, so
+a repeated announcement of the same ctx is accepted unchanged. The same ctx is
 sent to a locally registered actor on `:register`.
 
 The `scheduler` service reference names the runtime that *hosts* the actor. A
@@ -71,7 +77,8 @@ entry carries no traversal chain; a passage entry carries a signed approval.
 | passage | `:message <slot> <text>` | Sets a narration proposal by short slot. |
 | passage | `:fill <signed-request>` | Ends the passage and broadcasts the signed fill to every endpoint. |
 | root | `:ctx?`, `:register` | Runtime service ctx and subscriber registration. |
-| root | `:enter <ctx>` | Redirects: replies `[:entrance, <start-room>]`, or `[:deny, reason]` when no start room is configured. Never `[:ok, …]`. |
+| root | `:prop start <did-url>` | Standard inherited node prop. Sets the full DID-URL entry room reported as `entrance`; ordinary node ownership gates the write. |
+| root | `:enter <ctx>` | Redirects: replies `[:entrance, <start-room>]` using root's `start` prop, or `[:deny, reason]` when it is absent or invalid. Never `[:ok, …]`. |
 
 Every node answers the standard read-only getters `:name?`, `:nick?`, and
 `:description?`. Rooms override them so an unnamed room reports `Construct`.

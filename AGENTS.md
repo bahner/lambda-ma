@@ -20,14 +20,15 @@ exists.
 
 - `#root` is the hardcoded local trust anchor. `:ctx?` publishes dynamic full
   DID-URL service references such as `#scheduler`. `:enter` on root always
-  replies `[:entrance, <room>]`, naming a room to enter and defaulting to the
-  configured `start` room; root never admits anyone itself. Only `#root` is
-  required in a runtime.
+  replies `[:entrance, <room>]`, naming the room in root's optional `start`
+  entity prop (a full DID-URL), or `[:deny, reason]` when that prop is absent
+  or invalid; root never admits anyone itself. Only `#root` is required in a
+  runtime.
 - `#concourse` is the conventional entry/`start` room fragment (previously
-  `#construct`). Only the fragment/entity name changed; a freshly-created
-  empty room still defaults to the `Construct` name and the Matrix
-  loading-program description in `actors/room.ma`, and those defaults must
-  not be renamed.
+  `#construct`), and the bootstrap sets root's `start` prop to it. Only the
+  fragment/entity name changed; a freshly-created empty room still defaults to
+  the `Construct` name and the Matrix loading-program description in
+  `actors/room.ma`, and those defaults must not be renamed.
 - A client enters a known room directly with `:enter`; the room stores its
   DID-keyed child ctx and replies with its committed snapshot.
 - Clients route focused room commands directly to the confirmed room DID-URL.

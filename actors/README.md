@@ -7,9 +7,10 @@ Lambda-ma is a direct-DID world profile.
 - `#root` and `#scheduler` are metanames in this document. Actor messages
   always use their configured full DID-URLs.
 - Root is the local trust anchor. Its `:ctx?` reply is the runtime service
-  directory and contains full DID-URLs only. `:enter` on root always replies
-  `[:entrance, <room>]`, naming a room to enter; root never admits anyone
-  itself. Only `#root` is required in a given runtime.
+  directory and contains full DID-URLs only. `:enter` on root replies
+  `[:entrance, <room>]` naming the room in root's optional `start` entity prop
+  (a full DID-URL), or `[:deny, reason]` when it is absent or invalid; root
+  never admits anyone itself. Only `#root` is required in a given runtime.
 - Rooms own local bare-DID presence, exits, presentation, and room policy.
 - Exits return direct DID traversal results; the DID then enters the target
   room directly.
@@ -27,8 +28,9 @@ is not an entity, but it is a node child like any actor; a bare-DID client has
 no identity actor behind it.
 
 A client with no known room address sends `:enter` to `#root` instead. Root
-always replies `[:entrance, <room>]`, naming a room to enter — the configured
-`start` room (`entrance` in the runtime ctx) by default.
+replies `[:entrance, <room>]`, naming the room in root's `start` entity prop
+(`entrance` in the runtime ctx), or `[:deny, reason]` when the prop is absent
+or invalid. The bootstrap sets `start` to `#concourse`.
 
 ## Authority and transfer
 
