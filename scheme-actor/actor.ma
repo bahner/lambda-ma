@@ -40,9 +40,11 @@
 (define (same-actor? a b)
   (equal? (canonical-actor a) (canonical-actor b)))
 
+; A local actor is hosted by this runtime, not by the room named in `here`,
+; which can belong to another runtime after a cross-runtime passage.
 (define (local-actor-ref? actor)
   (and (string? actor)
-  (string-prefix? (string-append (runtime) "#") actor)))
+  (string-prefix? (string-append (host-runtime) "#") actor)))
 
 ; A DID-URL's fragment is optional (W3C DID Core §3.2): a bare DID
 ; `did:ma:<ipns>` is itself a valid DID-URL. `msg.from` is always a DID-URL,

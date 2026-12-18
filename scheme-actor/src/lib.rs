@@ -2181,6 +2181,29 @@ mod tests {
     }
 
     #[test]
+    fn local_actor_ref_follows_host_runtime_not_spatial_here() {
+        let env = new_root_env();
+        crate::state::install(&env);
+        eval_all(include_str!("../stdlib.ma"), &env).unwrap();
+        eval_all(include_str!("../actor.ma"), &env).unwrap();
+
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:host".to_string());
+        config.insert("self".to_string(), "did:ma:host#box".to_string());
+        crate::state::set_config(config);
+        eval_all(r#"(set-prop! "here" "did:ma:other#room")"#, &env).unwrap();
+
+        assert!(eval_bool(
+            r##"(local-actor-ref? "did:ma:host#thing")"##,
+            &env
+        ));
+        assert!(!eval_bool(
+            r##"(local-actor-ref? "did:ma:other#thing")"##,
+            &env
+        ));
+    }
+
+    #[test]
     fn room_owner_transfer_uses_ownership_errors() {
         let env = room_env();
         let mut config = std::collections::HashMap::new();
