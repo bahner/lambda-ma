@@ -44,6 +44,12 @@ and parent to `msg.from`, so a forged entity is born into its forger's hand.
 Owner-gated policy such as container locking must require that existing owner
 and must not claim implicitly.
 
+`:recycle` sends the old parent a departure ctx (`parent: ""`), clears the
+stored parent, replies `[:ok, "recycled"]`, and then terminates the entity.
+`:shutdown` sends the same departure without clearing the stored parent so a
+graceful stop or entity deletion leaves no stale child behind; the next
+`:start` re-announces the node.
+
 ## Container locks
 
 Only a claimed container's owner can lock it. `:lock <secret>` also replaces

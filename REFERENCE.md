@@ -138,6 +138,14 @@ marks itself as entering from its final `:enter` until the destination's
 the old room is not answered. A fresh `:start` discards any pending target left
 by a previous process and re-announces the committed parent.
 
+A recycled node says goodbye before terminating: it sends its old parent a
+departure ctx (`parent: ""`), clears its stored parent, replies
+`[:ok, "recycled"]` to the caller, and then calls `ma-end`. `:shutdown` sends
+the same departure without clearing the stored parent, so a graceful runtime
+shutdown or entity deletion does not leave the node behind in its parent's
+`children` map; the next `:start` re-announces it. A client treats the
+departure as release of any local held or equipped slot naming that actor.
+
 Two general props modulate relocation and visibility on every node:
 
 - `fixed: true` (set/cleared by the owner via `:prop`) — the node cannot be

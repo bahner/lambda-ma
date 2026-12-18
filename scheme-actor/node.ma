@@ -417,6 +417,36 @@
         #f
         (ma-send! current (list :parent (node-ctx))))))
 
+; Tell the committed parent we are leaving: a departure ctx with an explicitly
+; empty "parent" that the parent treats as a child removal. The stored parent
+; prop is left intact so a graceful shutdown still restarts with its
+; relationship intact. Recycle shares this goodbye before terminating.
+(define (node-announce-departure!)
+  (let ((current (node-parent)))
+    (if (equal? current "")
+        #f
+        (ma-send! current (list :parent (node-ctx-for-parent ""))))))
+
+; Recycle: say goodbye to the old parent, clear the parent prop, acknowledge
+; the caller (the entity is about to terminate, so a silent end makes clients
+; wait for a reply timeout), then request self-termination.
+(define (node-recycle! msg)
+  (node-announce-departure!)
+  (set-node-parent! "")
+  (reply-ok-with msg "recycled")
+  (ma-end))
+
+(define (handle-node-recycle! args msg)
+  (let ((did (node-effective-did args msg))
+        (rest (node-effective-args args msg)))
+    (cond ((not (null? rest))
+           (reply-error msg "usage: :recycle <did>"))
+          ((not (node-recycle-caller-authorised? did msg))
+           (reply-error msg
+                        (string-append "only owner may recycle this " (node-kind))))
+          (else
+           (node-recycle! msg)))))
+
 ; ── Parent handshake repair ────────────────────────────────────────────────
 ; A :start announcement can be lost: entities are loaded one at a time, so a
 ; child whose :start runs before its parent has been registered is answered

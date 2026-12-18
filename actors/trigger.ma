@@ -755,25 +755,7 @@
 ; Shared body lives in node.ma as handle-node-hold!.
 (set-cmd-method! :hold handle-node-hold!)
 
-(define (recycle! msg)
-  (let ((old-parent (node-parent)))
-    (begin
-      (set-node-parent! "")
-      (if (non-empty-string? old-parent)
-          (ma-send! (canonical-actor old-parent) (list :parent (node-ctx-for-parent "")))
-          #f)
-      (ma-end))))
-
-(set-cmd-method! :recycle
-  (lambda (args msg)
-    (let ((did (node-effective-did args msg))
-          (rest (node-effective-args args msg)))
-      (cond ((not (null? rest))
-             (reply-error msg "usage: :recycle <did>"))
-            ((not (node-recycle-caller-authorised? did msg))
-             (reply-error msg "only owner may recycle this trigger"))
-            (else
-             (recycle! msg))))))
+(set-cmd-method! :recycle handle-node-recycle!)
 
 ; A fresh load cannot resume a handshake from the previous process, so drop
 ; any stale pending target and re-announce the committed parent.
@@ -781,5 +763,7 @@
   (cond ((equal? (verb-of term) :start)
          (node-start-handshake!))
         ((equal? (verb-of term) :shutdown)
-         (ma-save-state!))
+         (begin
+           (node-announce-departure!)
+           (ma-save-state!)))
         (else #f)))

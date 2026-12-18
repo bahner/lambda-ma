@@ -3815,13 +3815,17 @@ mod tests {
             ),
             ""
         );
-        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 1);
+        assert_eq!(eval_int("(get-prop \"reply-count\")", &env), 2);
         assert_eq!(
             eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
             Value::list(vec![
                 Value::symbol(":error"),
                 Value::str("only owner may recycle this thing"),
             ])
+        );
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:2\")", &env).unwrap(),
+            Value::list(vec![Value::symbol(":ok"), Value::str("recycled")])
         );
     }
 
@@ -3850,7 +3854,46 @@ mod tests {
 
         assert_eq!(eval_str("(node-parent)", &env), "");
         assert_eq!(eval_str("(get-prop \"ended\")", &env), "yes");
-        assert!(eval_bool("(not (has-prop? \"reply-count\"))", &env));
+        assert_eq!(
+            eval_all("(get-prop \"reply-term:1\")", &env).unwrap(),
+            Value::list(vec![Value::symbol(":ok"), Value::str("recycled")])
+        );
+    }
+
+    #[test]
+    fn node_shutdown_says_goodbye_without_clearing_its_parent() {
+        let env = thing_env();
+        install_send_reply_recorders(&env);
+        let mut config = std::collections::HashMap::new();
+        config.insert("runtime".to_string(), "did:ma:runtime".to_string());
+        config.insert("self".to_string(), "did:ma:runtime#lamp".to_string());
+        crate::state::set_config(config);
+
+        eval_all(
+            r#"
+            (set-prop! "parent" "did:ma:runtime#room")
+            (set-prop! "name" "lamp")
+            (set-prop! "nick" "brass lamp")
+            (set-prop! "description" "A warm brass lamp.")
+            (on-signal :shutdown)
+            "#,
+            &env,
+        )
+        .unwrap();
+
+        assert_eq!(eval_str("(node-parent)", &env), "did:ma:runtime#room");
+        assert_eq!(eval_int("(get-prop \"sent-count\")", &env), 1);
+        assert_eq!(
+            eval_str("(get-prop \"sent-target:1\")", &env),
+            "did:ma:runtime#room"
+        );
+        assert_eq!(
+            eval_all("(get-prop \"sent-term:1\")", &env).unwrap(),
+            Value::list(vec![
+                Value::symbol(":parent"),
+                eval_all("(map-set (node-ctx-for-parent \"\") \"parent\" \"\")", &env).unwrap(),
+            ])
+        );
     }
 
     #[test]
