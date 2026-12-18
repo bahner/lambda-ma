@@ -7,16 +7,13 @@
 ; Persistent state accessors. owner/set-owner!/recovery-secret/set-recovery-secret!/
 ; recovery-secret/set-recovery-secret!/owner-caller? live in node.ma.
 (define (name)
-  (let ((n (get-prop "name")))
-    (if n n "agent")))
+  (prop-value-or "name" "agent"))
 
 (define (description)
-  (let ((d (get-prop "description")))
-    (if d d "A small movable agent.")))
+  (prop-value-or "description" "A small movable agent."))
 
 (define (nick)
-  (let ((n (get-prop "nick")))
-    (if n n (name))))
+  (prop-value-or "nick" (name)))
 
 (define (set-last-message! text)
   (set-prop! "last-message" text)
@@ -64,9 +61,9 @@
 ; pushes a fresh :child whenever its exits change, so this snapshot is the
 ; source for both :exits? and wander's direction check.
 (define (room-exits)
-  (let ((ctx (parent-ctx)))
-    (let ((value (if (map? ctx) (map-ref ctx "exits" #f) #f)))
-      (if (map? value) value (make-map)))))
+  (let* ((ctx (parent-ctx))
+         (value (if (map? ctx) (map-ref ctx "exits" #f) #f)))
+    (if (map? value) value (make-map))))
 
 (define (exit-names)
   (map-keys (room-exits)))
@@ -98,12 +95,15 @@
 ; the agent picks an available exit from the cached room ctx. The passage and
 ; destination answer through the room; the destination's :child carries the
 ; commit that ends the movement.
+(define (exit-passage exits direction)
+  (if (non-empty-string? direction)
+      (map-ref exits direction #f)
+      (let ((names (map-keys exits)))
+        (if (null? names) #f (map-ref exits (car names))))))
+
 (define (start-travel! direction room msg)
   (let* ((exits (room-exits))
-         (passage (if (non-empty-string? direction)
-                      (map-ref exits direction #f)
-                      (let ((names (map-keys exits)))
-                        (if (null? names) #f (map-ref exits (car names))))))
+         (passage (exit-passage exits direction))
          (now (msg-created-at msg))
          (tid (traversal-id))
          (intent-map (make-map "intent" "traverse"
@@ -146,7 +146,7 @@
 ; live intent, from the committing room, with the passage's approval and the
 ; source proof embedded. node.ma then commits the parent without a pending
 ; proposal.
-(define (node-child-commit-valid? ctx commit msg)
+(define (child-commit-matches? ctx commit msg)
   (let* ((statement (traverse-commit-statement commit))
          (cp (statement-payload statement))
          (approval-bytes (statement-bytes statement "approval"))
@@ -176,11 +176,15 @@
          (same-actor? (ctx-text (statement-map proof "child") "actor") (self))
          (or (bytes? attestation-bytes) (bytes? user-bytes))
          (not (and (bytes? attestation-bytes) (bytes? user-bytes)))
-         (traversal-fresh? (map-ref ip "expiresAt" #f) now)
-         (begin
-           (clear-travel!)
-           (set! entering? #t)
-           #t))))
+         (traversal-fresh? (map-ref ip "expiresAt" #f) now))))
+
+(define (node-child-commit-valid? ctx commit msg)
+  (if (child-commit-matches? ctx commit msg)
+      (begin
+        (clear-travel!)
+        (set! entering? #t)
+        #t)
+      #f))
 
 ; A refusal or timeout ends the live traversal. A technical :error from the
 ; source room names the room; a passage error carries the traverseId.
@@ -231,16 +235,11 @@
 
 (set-rpc-method! :about
   (lambda (args msg)
-    (reply-ok-with msg
-      (string-append
-        (name) "\n"
-        (description) "\n"
-        "owner: " (if (owner) (owner) "(none)") "\n"
-        "parent: " (if (equal? (node-parent) "") "(none)" (node-parent))))))
+    (reply-ok-with msg (node-about-text ""))))
 
 (set-rpc-method! :look
   (lambda (args msg)
-    (reply-ok-with msg (string-append (name) "\n" (description)))))
+    (reply-ok-with msg (node-look-text))))
 
 (set-rpc-method! :where? handle-node-where?)
 

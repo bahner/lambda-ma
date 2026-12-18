@@ -21,16 +21,13 @@
 
 ; The faucet host's own presentation.
 (define (name)
-  (let ((n (get-prop "name")))
-    (if n n "faucet")))
+  (prop-value-or "name" "faucet"))
 
 (define (description)
-  (let ((d (get-prop "description")))
-    (if d d "A faucet of identical things.")))
+  (prop-value-or "description" "A faucet of identical things."))
 
 (define (nick)
-  (let ((n (get-prop "nick")))
-    (if n n (name))))
+  (prop-value-or "nick" (name)))
 
 ; Item presentation is configured separately (`item-name`, `item-nick`,
 ; `item-description`) so the faucet host (the tap) and its minted items (the
@@ -115,19 +112,15 @@
   (let ((value (map-ref rec key #f)))
     (if (non-empty-string? value) value "")))
 
-(define (item-parent frag)
+(define (item-parent-field frag key)
   (let ((rec (item-record frag)))
     (if rec
-        (let ((value (item-text-field rec "parent")))
+        (let ((value (item-text-field rec key)))
           (if (non-empty-string? value) (canonical-actor value) ""))
         "")))
 
-(define (item-pending-parent frag)
-  (let ((rec (item-record frag)))
-    (if rec
-        (let ((value (item-text-field rec "pending-parent")))
-          (if (non-empty-string? value) (canonical-actor value) ""))
-        "")))
+(define (item-parent frag) (item-parent-field frag "parent"))
+(define (item-pending-parent frag) (item-parent-field frag "pending-parent"))
 
 (define (item-here frag)
   (let ((rec (item-record frag)))
@@ -147,6 +140,14 @@
           (set-item-record! frag (map-set rec key value))
           #t)
         #f)))
+
+(define (for-each-item f)
+  (let loop ((entries (map->alist (items-map))))
+    (if (null? entries)
+        #f
+        (begin
+          (f (car (car entries)) (cdr (car entries)))
+          (loop (cdr entries))))))
 
 ; ── Item ctx and messaging ────────────────────────────────────────────────
 
@@ -194,15 +195,12 @@
 (define faucet-base-ctx-props-changed! ctx-props-changed!)
 
 (define (item-refresh-parent-ctxs!)
-  (let loop ((entries (map->alist (items-map))))
-    (if (null? entries)
-        #f
-        (let* ((frag (car (car entries)))
-               (parent (item-parent frag)))
-          (if (non-empty-string? parent)
-              (item-send! frag parent (list :parent (item-ctx-for-parent frag parent)))
-              #f)
-          (loop (cdr entries))))))
+  (for-each-item
+    (lambda (frag rec)
+      (let ((parent (item-parent frag)))
+        (if (non-empty-string? parent)
+            (item-send! frag parent (list :parent (item-ctx-for-parent frag parent)))
+            #f)))))
 
 (define (ctx-props-changed! keys)
   (faucet-base-ctx-props-changed! keys)
@@ -210,31 +208,27 @@
 
 ; ── Per-item parent handshake ─────────────────────────────────────────────
 
-(define (item-parent-admissible? frag target)
+(define (item-target-admissible? frag target)
   (and (is-did-url? target)
        (not (same-actor? target (item-url frag)))))
+
+(define (item-parent-admissible? frag target)
+  (item-target-admissible? frag target))
 
 (define (item-hold-admissible? frag target)
-  (and (is-did-url? target)
-       (not (same-actor? target (item-url frag)))))
+  (item-target-admissible? frag target))
 
-(define (item-propose-parent! frag target)
+(define (item-propose! frag target)
   (let ((target (canonical-actor target)))
-    (if (item-parent-admissible? frag target)
+    (if (item-target-admissible? frag target)
         (begin
           (item-set-field! frag "pending-parent" target)
           (item-send! frag target (list :parent (item-ctx-for-parent frag target)))
           #t)
         #f)))
 
-(define (item-propose-hold! frag target)
-  (let ((target (canonical-actor target)))
-    (if (item-hold-admissible? frag target)
-        (begin
-          (item-set-field! frag "pending-parent" target)
-          (item-send! frag target (list :parent (item-ctx-for-parent frag target)))
-          #t)
-        #f)))
+(define (item-propose-parent! frag target) (item-propose! frag target))
+(define (item-propose-hold! frag target) (item-propose! frag target))
 
 (define (item-announce-parent! frag)
   (let ((parent (item-parent frag)))
@@ -265,20 +259,36 @@
   (or (not (equal? (ctx-text (item-parent-ctx frag) "kind") "room"))
       (item-room-has-child? frag did)))
 
-(define (item-apply-parent-ctx frag ctx)
-  (let* ((rec (item-record frag))
-         (nested (map-ref ctx "parent-ctx" #f))
+(define (item-updated-parent-ctx frag rec ctx target)
+  (let* ((nested (map-ref ctx "parent-ctx" #f))
          (updated (if (map? nested)
                       (map-set rec "parent-ctx" nested)
                       (map-delete rec "parent-ctx")))
-         (kind (if (map? nested) (ctx-text nested "kind") ""))
-         (parent (item-parent frag))
-         (with-here (if (and (equal? kind "room")
-                             (non-empty-string? parent)
-                             (not (equal? (item-here frag) parent)))
-                        (map-set updated "here" parent)
-                        updated)))
-    (set-item-record! frag with-here)))
+         (kind (if (map? nested) (ctx-text nested "kind") "")))
+    (if (and (equal? kind "room")
+             (non-empty-string? target)
+             (not (equal? (item-here frag) target)))
+        (map-set updated "here" target)
+        updated)))
+
+(define (item-apply-parent-ctx frag ctx)
+  (let ((rec (item-record frag)))
+    (set-item-record!
+      frag
+      (item-updated-parent-ctx frag rec ctx (item-parent frag)))))
+
+(define (item-commit-parent! frag ctx target current msg)
+  (let* ((rec (item-record frag))
+         (updated (item-updated-parent-ctx frag rec ctx target))
+         (final (map-set (map-set updated "parent" target)
+                         "pending-parent" "")))
+    (set-item-record! frag final)
+    (if (and (non-empty-string? current)
+             (not (same-actor? current target)))
+        (item-send! frag current
+                    (list :parent (item-ctx-for-parent frag target)))
+        #f)
+    (item-reply-ok msg frag)))
 
 ; A refresh from the committed parent, or a commit from the pending target.
 ; On commit the old parent is told the item has moved on; a departure from
@@ -301,31 +311,11 @@
                  ((not (same-actor? (msg-from msg) target))
                   (item-reply-error msg frag "child ctx must come from target parent"))
                  ((same-actor? current target)
-                  (begin
-                    (item-apply-parent-ctx frag ctx)
-                    (item-reply-ok msg frag)))
+                  (item-apply-parent-ctx frag ctx)
+                  (item-reply-ok msg frag))
                  ((and (non-empty-string? pending)
                        (same-actor? pending target))
-                  (begin
-                    (let* ((rec (item-record frag))
-                           (nested (map-ref ctx "parent-ctx" #f))
-                           (updated (if (map? nested)
-                                        (map-set rec "parent-ctx" nested)
-                                        (map-delete rec "parent-ctx")))
-                           (kind (if (map? nested) (ctx-text nested "kind") ""))
-                           (with-here (if (and (equal? kind "room")
-                                               (not (equal? (item-here frag) target)))
-                                          (map-set updated "here" target)
-                                          updated))
-                           (final (map-set (map-set with-here "parent" target)
-                                           "pending-parent" "")))
-                      (set-item-record! frag final)
-                      (if (and (non-empty-string? current)
-                               (not (same-actor? current target)))
-                          (item-send! frag current
-                                      (list :parent (item-ctx-for-parent frag target)))
-                          #f))
-                    (item-reply-ok msg frag)))
+                  (item-commit-parent! frag ctx target current msg))
                  (else
                   (item-reply-error msg frag "child ctx must name self and come from target parent")))))))
 
@@ -409,33 +399,39 @@
           (else
            (item-reply-error msg frag "target parent is not admissible")))))
 
-(define (item-handle-put frag args msg)
-  (cond ((same-actor? (msg-from msg) (root))
-         (cond ((not (and (not (null? args)) (map? (car args))))
-                (item-reply-error msg frag "usage: :put <put-ctx>"))
-               ((item-propose-parent! frag (map-ref (car args) "container" ""))
-                (item-reply-ok msg frag))
-               (else
-                (item-reply-error msg frag ":put requires a container DID-URL"))))
+(define (item-handle-put-from-root frag args msg)
+  (cond ((not (and (not (null? args)) (map? (car args))))
+         (item-reply-error msg frag "usage: :put <put-ctx>"))
+        ((item-propose-parent! frag (map-ref (car args) "container" ""))
+         (item-reply-ok msg frag))
         (else
-         (let ((caller (item-effective-did frag args msg))
-               (rest (item-effective-args frag args msg)))
-           (cond ((not (item-transfer-caller-authorised? frag caller msg))
-                  (item-reply-error msg frag "not authorised to put this item"))
-                 ((null? rest)
-                  (item-reply-error msg frag "usage: :put <container-did-url>"))
-                 ((not (is-did-url? (car rest)))
-                  (item-reply-error msg frag ":put requires a container DID-URL"))
-                 (else
-                  (let* ((container (canonical-actor (car rest)))
-                         (id (generate-transfer-id))
-                         (put-ctx (make-map "action" "put"
-                                            "id" id
-                                            "requestor" caller
-                                            "item" (item-url frag)
-                                            "container" container)))
-                    (item-send! frag (root) (list :put-request put-ctx))
-                    (item-reply-ok-with msg frag id))))))))
+         (item-reply-error msg frag ":put requires a container DID-URL"))))
+
+(define (item-handle-put-initiate! frag caller rest msg)
+  (cond ((not (item-transfer-caller-authorised? frag caller msg))
+         (item-reply-error msg frag "not authorised to put this item"))
+        ((null? rest)
+         (item-reply-error msg frag "usage: :put <container-did-url>"))
+        ((not (is-did-url? (car rest)))
+         (item-reply-error msg frag ":put requires a container DID-URL"))
+        (else
+         (let* ((container (canonical-actor (car rest)))
+                (id (generate-transfer-id))
+                (put-ctx (make-map "action" "put"
+                                   "id" id
+                                   "requestor" caller
+                                   "item" (item-url frag)
+                                   "container" container)))
+           (item-send! frag (root) (list :put-request put-ctx))
+           (item-reply-ok-with msg frag id)))))
+
+(define (item-handle-put frag args msg)
+  (if (same-actor? (msg-from msg) (root))
+      (item-handle-put-from-root frag args msg)
+      (item-handle-put-initiate! frag
+                                 (item-effective-did frag args msg)
+                                 (item-effective-args frag args msg)
+                                 msg)))
 
 (define (item-handle-take frag args msg)
   (if (and (not (null? args)) (map? (car args)))
@@ -587,7 +583,7 @@
 (define (mint! args msg)
   (cond ((not (null? args))
          (reply-error msg "usage: :mint"))
-        ((not (or (not (owner)) (owner-caller? msg)))
+        ((and (owner) (not (owner-caller? msg)))
          (reply-error msg "only faucet owner may mint"))
         ((not (non-empty-string? (faucet-prefix)))
          (reply-error msg "faucet prefix is not configured; set :prop prefix <prefix>"))
@@ -617,12 +613,9 @@
 ; handshake as well as its own, so each item re-announces or re-proposes to
 ; its recorded target and the authoritative parent re-admits it.
 (define (repair-all-item-handshakes!)
-  (let loop ((entries (map->alist (items-map))))
-    (if (null? entries)
-        #f
-        (begin
-          (item-repair-parent-handshake! (car (car entries)))
-          (loop (cdr entries))))))
+  (for-each-item
+    (lambda (frag rec)
+      (item-repair-parent-handshake! frag))))
 
 (define (handle-faucet-phone-home! args msg)
   (cond ((not (null? args))
@@ -652,13 +645,8 @@
 (define (faucet-dispatch-class msg)
   (let* ((term (msg-content msg))
          (verb (verb-of term))
-         (args (args-of term))
-         (fn (find-method verb)))
-    (if fn
-        (fn args msg)
-        (if *default-method*
-            (*default-method* verb args msg)
-            #f))))
+         (args (args-of term)))
+    (dispatch-method! verb args msg)))
 
 (define (on-message msg)
   (begin-ctx-prop-changes!)
@@ -675,32 +663,25 @@
 ; A fresh load clears interrupted move targets and re-announces each item to
 ; its committed parent, mirroring node-start-handshake! for the host itself.
 (define (item-reannounce-all!)
-  (let loop ((entries (map->alist (items-map))))
-    (if (null? entries)
-        #f
-        (let* ((frag (car (car entries)))
-               (rec (cdr (car entries))))
-          (if (map? rec)
-              (let* ((stored (map-set rec "pending-parent" ""))
-                     (parent (item-text-field stored "parent"))
-                     (target (if (non-empty-string? parent) (canonical-actor parent) "")))
-                (set-item-record! frag stored)
-                (if (non-empty-string? target)
-                    (item-send! frag target (list :parent (item-ctx-for-parent frag target)))
-                    #f))
-              #f)
-          (loop (cdr entries))))))
+  (for-each-item
+    (lambda (frag rec)
+      (if (map? rec)
+          (let* ((stored (map-set rec "pending-parent" ""))
+                 (parent (item-text-field stored "parent"))
+                 (target (if (non-empty-string? parent) (canonical-actor parent) "")))
+            (set-item-record! frag stored)
+            (if (non-empty-string? target)
+                (item-send! frag target (list :parent (item-ctx-for-parent frag target)))
+                #f))
+          #f))))
 
 (define (item-announce-all-departures!)
-  (let loop ((entries (map->alist (items-map))))
-    (if (null? entries)
-        #f
-        (let* ((frag (car (car entries)))
-               (parent (item-parent frag)))
-          (if (non-empty-string? parent)
-              (item-send! frag parent (list :parent (item-ctx-for-parent frag "")))
-              #f)
-          (loop (cdr entries))))))
+  (for-each-item
+    (lambda (frag rec)
+      (let ((parent (item-parent frag)))
+        (if (non-empty-string? parent)
+            (item-send! frag parent (list :parent (item-ctx-for-parent frag "")))
+            #f)))))
 
 (define (on-signal term)
   (cond ((equal? (verb-of term) :start)

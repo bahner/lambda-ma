@@ -337,13 +337,7 @@
           ((equal? value "false") #f)
           (else #t))))
 
-; The runtime-wide break-glass key. It admits the admin to any private room and
-; opens any locked exit. It is daemon-local: set `global_key` in the runtime's
-; `ma.yaml`; it is never exposed or writable over CRUD. Shared by every room
-; and exit on this runtime. Absent or empty disables it.
-(define (global-key)
-  (let ((k (ma-get-config-key "global_key")))
-    (if (non-empty-string? k) k #f)))
+
 
 ; A fresh 6-digit lock key for a newly dug passage.
 (define (generate-lock-key)
@@ -468,6 +462,26 @@
                        (list :traverse (sign-traversal-attestation! intent-bytes child now)))
              (reply-ok-with msg "accepted"))))))
 
+(define (attested-child-revision-stale? did child)
+  (and (number? (map-ref child "rev" #f))
+       (let ((current (claim-ctx did)))
+         (and (map? current)
+              (not (equal? (map-ref current "rev" #f)
+                           (map-ref child "rev" #f)))))))
+
+(define (finish-attested-leave! msg proof ip did child)
+  (let ((problem (attestation-proof-error proof ip)))
+    (cond (problem (reply-error msg problem))
+          ((attested-child-revision-stale? did child)
+           (reply-error msg "attested child revision is stale"))
+          (else (remove-traversed-child! msg did)))))
+
+(define (finish-user-leave! msg proof ip now did)
+  (let ((problem (user-ctx-proof-error proof ip now (room-url))))
+    (if problem
+        (reply-error msg problem)
+        (remove-traversed-child! msg did))))
+
 ; Source room: the passage has verified a destination commit and asks us to
 ; remove the traveller. The approval carries the proof and the original intent.
 (define (handle-traversal-approval-leave! msg approval-bytes)
@@ -501,20 +515,9 @@
           ((not (same-actor? (ctx-text child "actor") did))
            (reply-error msg "approval child does not belong to the traveller"))
           ((bytes? attestation-bytes)
-           (let ((problem (attestation-proof-error proof ip)))
-             (cond (problem (reply-error msg problem))
-                   ((and (number? (map-ref child "rev" #f))
-                         (let ((current (claim-ctx did)))
-                           (and (map? current)
-                                (not (equal? (map-ref current "rev" #f)
-                                             (map-ref child "rev" #f))))))
-                    (reply-error msg "attested child revision is stale"))
-                   (else (remove-traversed-child! msg did)))))
+           (finish-attested-leave! msg proof ip did child))
           ((bytes? user-bytes)
-           (let ((problem (user-ctx-proof-error proof ip now (room-url))))
-             (if problem
-                 (reply-error msg problem)
-                 (remove-traversed-child! msg did))))
+           (finish-user-leave! msg proof ip now did))
           (else
            (reply-error msg "approval carries no usable proof")))))
 
@@ -539,6 +542,34 @@
     (if (and (non-empty-string? target) (is-did-url? target))
         target
         #f)))
+
+(define (traversal-repeat-commit! msg approval-bytes redirect-bytes existing now)
+  (reply-ok-with msg
+    (sign-traversal-commit! approval-bytes redirect-bytes existing #t now)))
+
+(define (traversal-room-refuse! msg approval-bytes traverse-id admission-error now)
+  (let ((target (redirect-target)))
+    (if target
+        (ma-reply! msg (list :redirect
+                             (sign-traversal-redirect! approval-bytes target now)))
+        ; The passage relays a terminal refusal to the traveller only when it
+        ; carries the traverseId; a bare text reply would leave the client
+        ; waiting forever.
+        (ma-reply! msg (list :error
+                             (make-map "traverseId" traverse-id
+                                       "reason" admission-error))))))
+
+(define (commit-traversal-entry! msg approval-bytes redirect-bytes ip pp
+                                 user-bytes nonce now)
+  (let* ((child (traversal-child-ctx ip pp (if (bytes? user-bytes) pp #f)))
+         (commit (sign-traversal-commit! approval-bytes redirect-bytes
+                                         child #f now)))
+    (remember-child! child)
+    (remember-approval-nonce! nonce)
+    (ma-save-state!)
+    (reply-ok-with msg commit)
+    (report-house-ctx! child commit)
+    (broadcast-room-ctx!)))
 
 (define (traversal-room-enter! msg approval-bytes redirect-bytes)
   (let* ((approval (traverse-approval-statement approval-bytes))
@@ -604,36 +635,14 @@
                 (approval-nonce-used? nonce))
            (reply-error msg "approval nonce has already been used"))
           ((map? existing)
-           (let* ((commit (sign-traversal-commit! approval-bytes
-                                                   redirect-bytes
-                                                   existing
-                                                   #t
-                                                   now)))
-             (reply-ok-with msg commit)))
+           (traversal-repeat-commit! msg approval-bytes redirect-bytes
+                                     existing now))
           (admission-error
-           (let ((target (redirect-target)))
-             (if target
-                 (ma-reply! msg (list :redirect
-                                      (sign-traversal-redirect! approval-bytes target now)))
-                 ; The passage relays a terminal refusal to the traveller only
-                 ; when it carries the traverseId; a bare text reply would leave
-                 ; the client waiting forever.
-                 (ma-reply! msg (list :error
-                                      (make-map "traverseId" traverse-id
-                                                "reason" admission-error))))))
+           (traversal-room-refuse! msg approval-bytes traverse-id
+                                   admission-error now))
           (else
-           (let* ((child (traversal-child-ctx ip pp (if (bytes? user-bytes) pp #f)))
-                  (commit (sign-traversal-commit! approval-bytes
-                                                  redirect-bytes
-                                                  child
-                                                  #f
-                                                  now)))
-             (remember-child! child)
-             (remember-approval-nonce! nonce)
-             (ma-save-state!)
-             (reply-ok-with msg commit)
-             (report-house-ctx! child commit)
-             (broadcast-room-ctx!))))))
+           (commit-traversal-entry! msg approval-bytes redirect-bytes ip pp
+                                    user-bytes nonce now)))))
 
 ; A room accepts passage narration only when the approval or its redirect
 ; identifies this room and the embedded proof verifies.
@@ -737,9 +746,20 @@
 
 ; Shape and authenticity checks stay near the dispatcher that trusts them.
 (define (child-announcement-valid? ctx msg)
-  (and (or (actor-ctx? ctx msg)
-           (and (child-departure-ctx? ctx) (ctx-sender-valid? ctx msg)))
-             ))
+  (or (actor-ctx? ctx msg)
+      (and (child-departure-ctx? ctx) (ctx-sender-valid? ctx msg))))
+
+(define (remove-departed-child! actor)
+  (let ((departed (claim-ctx actor)))
+    (if (map? departed)
+        (begin
+          (forget-child! actor)
+          (ma-save-state!)
+          (if (room-child-visible? departed)
+              (broadcast-term (list :leave departed))
+              #f)
+          (broadcast-room-ctx!))
+        #f)))
 
 ; Child announcements are the room's single admission/departure boundary.
 ; The child's own ctx is the authority: :parent simply replaces the stored
@@ -761,17 +781,8 @@
            ; move answer, and node.ma's commit-node-parent! then notifies the
            ; old parent again. So narrate only an actual removal; a repeated
            ; announcement is an idempotent no-op.
-           (let ((departed (claim-ctx actor)))
-             (if (map? departed)
-                 (begin
-                   (forget-child! actor)
-                   (ma-save-state!)
-                   (if (room-child-visible? departed)
-                       (broadcast-term (list :leave departed))
-                       #f)
-                   (broadcast-room-ctx!))
-                 #f)
-             (reply-ok msg)))
+           (remove-departed-child! actor)
+           (reply-ok msg))
           ((not (room-admissible-kind? kind))
            (reply-error msg "child ctx must include actor, parent, kind, protocol, name, nick, description"))
           ((equal? (child-ctx actor) ctx)
@@ -885,54 +896,67 @@
           (else
            (reply-command-ok msg mediated (dids-text))))))
 
+(define did-kinds (list "exit" "thing" "occupant"))
+
+(define (did-kind? value)
+  (member-string? value did-kinds))
+
+(define (did-kind-lines kind token)
+  (cond ((equal? kind "exit") (exit-did-match-lines token))
+        ((equal? kind "thing") (thing-did-match-lines token))
+        (else (occupant-did-match-lines token))))
+
+(define (handle-did-qualified! msg kind token)
+  (let ((lines (did-kind-lines kind token)))
+    (if (null? lines)
+        (reply-command-error msg #f (string-append "No " kind ": " token))
+        (reply-command-ok msg #f (actor-entry-lines lines)))))
+
+(define (handle-did-plain! msg token)
+  (let ((matches (did-matches token))
+        (lines (did-match-lines token)))
+    (cond ((null? matches)
+           (reply-command-error msg #f
+             (string-append "No visible occupant, thing, or exit: " token)))
+          ((null? (cdr matches))
+           (reply-command-ok msg #f
+             (string-append token " = " (canonical-actor (car matches)))))
+          (else
+           (reply-command-ok msg #f
+             (string-append "Ambiguous name: " token "\n" (actor-entry-lines lines)))))))
+
 (define (handle-did! msg args)
-  (let ((mediated #f)
-        (did-args args))
-   (cond ((null? did-args)
-        (reply-command-error msg mediated "Usage: did? [exit|thing|occupant] <name>"))
-       ((or (equal? (car did-args) "exit")
-          (equal? (car did-args) "thing")
-          (equal? (car did-args) "occupant"))
-        (if (null? (cdr did-args))
-          (reply-command-error msg mediated "Usage: did? [exit|thing|occupant] <name>")
-          (let* ((kind (car did-args))
-               (token (join-words (cdr did-args)))
-               (lines (cond ((equal? kind "exit") (exit-did-match-lines token))
-                        ((equal? kind "thing") (thing-did-match-lines token))
-                        (else (occupant-did-match-lines token)))))
-            (if (null? lines)
-              (reply-command-error msg mediated (string-append "No " kind ": " token))
-              (reply-command-ok msg mediated (actor-entry-lines lines))))))
-       (else
-        (let* ((token (join-words did-args))
-            (matches (did-matches token))
-            (lines (did-match-lines token)))
-         (cond ((null? matches)
-              (reply-command-error msg mediated (string-append "No visible occupant, thing, or exit: " token)))
-             ((null? (cdr matches))
-              (reply-command-ok msg mediated (string-append token " = " (canonical-actor (car matches)))))
-             (else
-              (reply-command-ok msg mediated (string-append "Ambiguous name: " token "\n" (actor-entry-lines lines))))))))))
+  (cond ((null? args)
+         (reply-command-error msg #f "Usage: did? [exit|thing|occupant] <name>"))
+        ((did-kind? (car args))
+         (if (null? (cdr args))
+             (reply-command-error msg #f "Usage: did? [exit|thing|occupant] <name>")
+             (handle-did-qualified! msg (car args) (join-words (cdr args)))))
+        (else
+         (handle-did-plain! msg (join-words args)))))
+
+(define (handle-owner-bare-query! msg)
+  (let ((current-owner (owner)))
+    (if current-owner
+        (reply-command-ok msg #f (string-append "Owner: " current-owner))
+        (reply-command-ok msg #f "This room is unowned."))))
 
 (define (handle-owner-query! msg args)
-  (let ((mediated #f)
-        (owner-args args))
-    (if (null? owner-args)
-        (let ((current-owner (owner)))
-          (if current-owner
-              (reply-command-ok msg mediated (string-append "Owner: " current-owner))
-              (reply-command-ok msg mediated "This room is unowned.")))
-        (let* ((token (join-words owner-args))
-               (matches (did-matches token))
-               (lines (did-match-lines token)))
-          (cond ((null? matches)
-                 (reply-command-error msg mediated (string-append "No visible occupant, thing, or exit: " token)))
-                ((null? (cdr matches))
-                 (begin
-                   (ma-send! (canonical-actor (car matches)) (list :owner? (canonical-actor (msg-from msg)) token))
-                   (reply-ok msg)))
-                (else
-                 (reply-command-ok msg mediated (string-append "Ambiguous name: " token "\n" (actor-entry-lines lines)))))))))
+  (if (null? args)
+      (handle-owner-bare-query! msg)
+      (let* ((token (join-words args))
+             (matches (did-matches token))
+             (lines (did-match-lines token)))
+        (cond ((null? matches)
+               (reply-command-error msg #f
+                 (string-append "No visible occupant, thing, or exit: " token)))
+              ((null? (cdr matches))
+               (ma-send! (canonical-actor (car matches))
+                         (list :owner? (canonical-actor (msg-from msg)) token))
+               (reply-ok msg))
+              (else
+               (reply-command-ok msg #f
+                 (string-append "Ambiguous name: " token "\n" (actor-entry-lines lines))))))))
 
 ; ── Exits ─────────────────────────────────────────────────────────
 ; Exits are top-level nodes (parented to root), NOT room children. The room
@@ -1134,11 +1158,15 @@
 (define (require-owner msg thunk)
   (cond ((not (owned?))
          (reply-error msg "This room is unowned. Claim it before building here."))
-   ((not (valid-owner? (owner)))
-    (reply-error msg "Owner must be a DID."))
-   ((owner-message? msg) (thunk))
+        ((not (valid-owner? (owner)))
+         (reply-error msg "Owner must be a DID."))
+        ((owner-message? msg) (thunk))
         (else
          (reply-error msg "Only this room's owner can build exits here."))))
+
+(define (require-builder msg thunk)
+  (require-valid-owner (owner) msg
+    (lambda () (require-owner msg thunk))))
 
 ; The room's voice gate: the room owner, the runtime scheduler (for
 ; time-based narration), or the designated trigger actor (the `trigger` prop),
@@ -1154,31 +1182,33 @@
 ; Presence and room event handlers.
 (define (on-event event args msg)
   (cond ((equal? event :leave-occupant)
-         (let ((actor (msg-from msg)))
-           (let ((ctx (claim-ctx actor)))
+         (let* ((actor (msg-from msg))
+                (ctx (claim-ctx actor)))
            (forget-child! actor)
            (ma-save-state!)
            (if (and (map? ctx) (room-child-visible? ctx))
                (broadcast-term (list :leave ctx))
-               #f))))
+               #f)))
         (else #f)))
 
-  ; Leave is idempotent: absent occupants still receive an ok.
+(define (handle-traversal-leave! msg payload)
+  (cond ((map? (traverse-intent-statement payload))
+         (handle-traversal-intent! msg payload))
+        ((map? (traverse-approval-statement payload))
+         (handle-traversal-approval-leave! msg payload))
+        (else
+         (reply-error msg "invalid traversal statement"))))
+
+; Leave is idempotent: absent occupants still receive an ok.
 (define (handle-leave! msg args)
-  (cond
-    ((null? args)
-     (remove-self! msg))
-    ((and (pair? args) (bytes? (car args)))
-     (cond ((map? (traverse-intent-statement (car args)))
-            (handle-traversal-intent! msg (car args)))
-           ((map? (traverse-approval-statement (car args)))
-            (handle-traversal-approval-leave! msg (car args)))
-           (else
-            (reply-error msg "invalid traversal statement"))))
-    ((and (pair? args) (string? (car args)))
-     (handle-house-leave! msg (car args)))
-    (else
-     (reply-error msg "usage: :leave"))))
+  (cond ((null? args)
+         (remove-self! msg))
+        ((and (pair? args) (bytes? (car args)))
+         (handle-traversal-leave! msg (car args)))
+        ((and (pair? args) (string? (car args)))
+         (handle-house-leave! msg (car args)))
+        (else
+         (reply-error msg "usage: :leave"))))
 
 (define (remove-self! msg)
   (let ((actor (canonical-actor (msg-from msg)))
@@ -1211,34 +1241,40 @@
      (canonical-actor token))
     (else (unique-visible-child-ref token))))
 
+(define (remove-room-child! actor)
+  (let ((name (speaker-name actor))
+        (ctx (child-ctx actor)))
+    (forget-child! actor)
+    (ma-save-state!)
+    (broadcast-room-ctx!)
+    (if (and (map? ctx) (room-child-visible? ctx))
+        (broadcast-term (list :leave ctx))
+        #f)
+    (ma-send! actor (list :report-parent (canonical-actor (self))))
+    name))
+
 (define (handle-remove! msg args)
-  (let ((remove-args args))
-    (cond ((null? remove-args)
-           (reply-error msg "Usage: remove <child>"))
-          ((not (owned?))
-           (reply-error msg "This room is unowned. Claim it before removing children."))
-          ((not (valid-owner? (owner)))
-           (reply-error msg "Owner must be a DID."))
-          ((not (owner-message? msg))
-           (reply-error msg "Only this room's owner can remove children."))
-          (else
-           (let* ((target (join-words remove-args))
-                  (actor (remove-candidate target)))
-             (cond ((equal? actor :ambiguous)
-                    (reply-error msg (string-append "Ambiguous child nick: " target ". Use a DID or DID-URL.")))
-                   (actor
-                 (let ((name (speaker-name actor)))
-                   (let ((ctx (child-ctx actor)))
-                   (forget-child! actor)
-                   (ma-save-state!)
-                   (broadcast-room-ctx!)
-                   (if (and (map? ctx) (room-child-visible? ctx))
-                       (broadcast-term (list :leave ctx))
-                       #f)
-                   (ma-send! actor (list :report-parent (canonical-actor (self)))))
-                   (reply-ok-with msg (string-append "Removed " name " from this room; asked it to reannounce."))))
-                   (else
-                    (reply-error msg (string-append "No such child: " target)))))))))
+  (cond ((null? args)
+         (reply-error msg "Usage: remove <child>"))
+        ((not (owned?))
+         (reply-error msg "This room is unowned. Claim it before removing children."))
+        ((not (valid-owner? (owner)))
+         (reply-error msg "Owner must be a DID."))
+        ((not (owner-message? msg))
+         (reply-error msg "Only this room's owner can remove children."))
+        (else
+         (let* ((target (join-words args))
+                (actor (remove-candidate target)))
+           (cond ((equal? actor :ambiguous)
+                  (reply-error msg
+                    (string-append "Ambiguous child nick: " target ". Use a DID or DID-URL.")))
+                 (actor
+                  (let ((name (remove-room-child! actor)))
+                    (reply-ok-with msg
+                      (string-append "Removed " name
+                                     " from this room; asked it to reannounce."))))
+                 (else
+                  (reply-error msg (string-append "No such child: " target))))))))
 
 ; Room events are broadcast to every actor present in the room — every child,
 ; regardless of kind. Each receiving actor decides what to do: a human client
@@ -1424,31 +1460,30 @@
 ; provisioned the return exit in `room-init`, so no signed :exit mirror is sent:
 ; an owned destination would refuse it, and the exit is presentation only,
 ; never admission. A one-way dig installs no return exit at all.
+(define (complete-child-alive! direction target-room)
+  (let* ((did (get-prop (pending-new-room-did-key direction)))
+         (lock-key (get-prop (pending-new-room-lock-key-key direction))))
+    (let ((exit (create-exit! direction target-room lock-key)))
+      (register-exit! direction exit))
+    (clear-pending-new-room! direction)
+    (ma-save-state!)
+    (let ((ctx (claim-ctx did)))
+      (if (and (map? ctx) (room-child-visible? ctx))
+          (broadcast-term (list :dig ctx direction))
+          #f))))
+
 (define (handle-child-alive! msg args)
-  (if (or (null? args)
-          (null? (cdr args))
-          (null? (cdr (cdr args)))
-          (null? (cdr (cdr (cdr args)))))
+  (if (< (list-length args) 4)
       #f
-      (let* ((actor (car args))
-             (kind (car (cdr args)))
-             (nonce (car (cdr (cdr args))))
-             (direction (car (cdr (cdr (cdr args)))))
+      (let* ((actor (arg-at-or-false args 0))
+             (kind (arg-at-or-false args 1))
+             (nonce (arg-at-or-false args 2))
+             (direction (arg-at-or-false args 3))
              (target-room (msg-from msg)))
         (if (and (equal? kind ROOM_KIND)
                  (same-actor? actor target-room)
                  (pending-new-room-matches? direction nonce target-room))
-            (let* ((did (get-prop (pending-new-room-did-key direction)))
-                   (lock-key (get-prop (pending-new-room-lock-key-key direction))))
-              (begin
-                (let ((exit (create-exit! direction target-room lock-key)))
-                  (register-exit! direction exit))
-                (clear-pending-new-room! direction)
-                (ma-save-state!)
-                (let ((ctx (claim-ctx did)))
-                  (if (and (map? ctx) (room-child-visible? ctx))
-                      (broadcast-term (list :dig ctx direction))
-                      #f))))
+            (complete-child-alive! direction target-room)
             #f))))
 
 ; Start a new-room dig and persist pending state until the child-alive callback
@@ -1534,51 +1569,53 @@
 
 ; ── Room-local occupant commands ──────────────────────────────────────────
 
-(set-cmd-method! :thing
-  (lambda (args msg)
-    (let ((thing-args args))
-      (cond ((null? thing-args)
-           (reply-ok-with msg (things-list)))
-            ((null? (cdr thing-args))
-             (let ((token (car thing-args))
-                   (did (thing-ref (car thing-args))))
-               (if did
+(define (handle-room-thing! args msg)
+  (cond ((null? args)
+         (reply-ok-with msg (things-list)))
+        ((null? (cdr args))
+         (let ((token (car args))
+               (did (thing-ref (car args))))
+           (if did
                (reply-ok-with msg did)
-                   (reply-error msg (string-append "Unknown thing alias: " token)))))
-            ((not (owner-message? msg))
-             (reply-error msg "Only this room's owner can change thing aliases."))
-            ((is-did-url? (car thing-args))
-             (reply-error msg "thing alias must not be a DID or DID-URL"))
-            ((equal? (car (cdr thing-args)) "")
-             (begin
-               (remove-thing! (car thing-args))
-               (ma-save-state!)
-               (broadcast-room-ctx!)
-               (reply-ok-with msg "thing alias removed")))
-            (else
-             (begin
-               (set-thing! (car thing-args) (car (cdr thing-args)))
-               (ma-save-state!)
-               (broadcast-room-ctx!)
-               (reply-ok-with msg "thing alias set")))))))
+               (reply-error msg (string-append "Unknown thing alias: " token)))))
+        ((not (owner-message? msg))
+         (reply-error msg "Only this room's owner can change thing aliases."))
+        ((is-did-url? (car args))
+         (reply-error msg "thing alias must not be a DID or DID-URL"))
+        ((equal? (arg-at-or-false args 1) "")
+         (remove-thing! (car args))
+         (ma-save-state!)
+         (broadcast-room-ctx!)
+         (reply-ok-with msg "thing alias removed"))
+        (else
+         (set-thing! (car args) (arg-at-or-false args 1))
+         (ma-save-state!)
+         (broadcast-room-ctx!)
+         (reply-ok-with msg "thing alias set"))))
 
-(set-cmd-method! :recycle
-  (lambda (args msg)
-    (let* ((mediated #f)
-           (did (recycle-caller-did args msg))
-           (recycle-args (recycle-command-args args msg))
-           (token (if (null? recycle-args) #f (car recycle-args)))
-           (actor (if token (if (is-did-url? token) token (movable-ref token)) #f)))
-      (cond ((not did)
-             (reply-command-error msg mediated "Could not determine caller DID for recycle."))
-            ((not token)
-             (reply-command-error msg mediated "Usage: recycle <agent-or-thing-or-container>"))
-            (actor
-             (begin
-               (ma-send! (canonical-actor actor) (list :recycle did))
-               (reply-command-ok msg mediated (string-append "Recycle requested for " token "."))))
-            (else
-             (reply-command-error msg mediated (string-append "Unknown agent, thing, or container: " token)))))))
+(set-cmd-method! :thing handle-room-thing!)
+
+(define (handle-room-recycle! args msg)
+  (let* ((mediated #f)
+         (did (recycle-caller-did args msg))
+         (recycle-args (recycle-command-args args msg))
+         (token (arg-at-or-false recycle-args 0))
+         (actor (if token
+                    (if (is-did-url? token) token (movable-ref token))
+                    #f)))
+    (cond ((not did)
+           (reply-command-error msg mediated "Could not determine caller DID for recycle."))
+          ((not token)
+           (reply-command-error msg mediated "Usage: recycle <agent-or-thing-or-container>"))
+          (actor
+           (ma-send! (canonical-actor actor) (list :recycle did))
+           (reply-command-ok msg mediated
+             (string-append "Recycle requested for " token ".")))
+          (else
+           (reply-command-error msg mediated
+             (string-append "Unknown agent, thing, or container: " token))))))
+
+(set-cmd-method! :recycle handle-room-recycle!)
 
 ; Pre-check: caller must be present and room must have capacity before avatar sends :set-parent.
 (set-rpc-method! :drop
@@ -1592,17 +1629,18 @@
           (else
            (reply-ok msg)))))
 
-(set-cmd-method! :where?
-  (lambda (args msg)
-    (let* ((where-args (command-args args msg))
-           (token (if (null? where-args) #f (car where-args)))
-           (actor (if token (movable-ref token) #f)))
-      (cond ((not token)
-             (reply-to-sender msg "Usage: where? <agent-or-thing>"))
-            (actor
-             (ma-send! (canonical-actor actor) (list :where?)))
-            (else
-             (reply-to-sender msg (string-append "Unknown agent or thing: " token)))))))
+(define (handle-room-where! args msg)
+  (let* ((where-args (command-args args msg))
+         (token (arg-at-or-false where-args 0))
+         (actor (if token (movable-ref token) #f)))
+    (cond ((not token)
+           (reply-to-sender msg "Usage: where? <agent-or-thing>"))
+          (actor
+           (ma-send! (canonical-actor actor) (list :where?)))
+          (else
+           (reply-to-sender msg (string-append "Unknown agent or thing: " token))))))
+
+(set-cmd-method! :where? handle-room-where!)
 
 ; Register an exit dug from the far side. A passage is a top-level node with
 ; known endpoint rooms; each room keeps only its own `exits` map of local name
@@ -1667,79 +1705,70 @@
     (let ((text (room-help-text)))
       (reply-ok-with msg text))))
 
-(set-cmd-method! :say
-  (lambda (args msg)
-    (let ((speaker (msg-from msg))
-          (text (join-words args))
-          (ctx (event-subject-ctx (msg-from msg))))
-      (if (map? ctx)
-          (begin
-            (if (room-child-visible? ctx)
-                (broadcast-term (list :say ctx text))
-                #f)
-            (reply-ok msg))
-          (reply-error msg "speaker has no event ctx")))))
+(define (handle-room-speech! args msg verb)
+  (let ((text (join-words args))
+        (ctx (event-subject-ctx (msg-from msg))))
+    (if (map? ctx)
+        (begin
+          (if (room-child-visible? ctx)
+              (broadcast-term (list verb ctx text))
+              #f)
+          (reply-ok msg))
+        (reply-error msg "speaker has no event ctx"))))
 
-(set-cmd-method! :emote
-  (lambda (args msg)
-    (let ((speaker (msg-from msg))
-          (text (join-words args))
-          (ctx (event-subject-ctx (msg-from msg))))
-      (if (map? ctx)
-          (begin
-            (if (room-child-visible? ctx)
-                (broadcast-term (list :emote ctx text))
-                #f)
-            (reply-ok msg))
-          (reply-error msg "speaker has no event ctx")))))
+(define (handle-room-say! args msg) (handle-room-speech! args msg :say))
+(define (handle-room-emote! args msg) (handle-room-speech! args msg :emote))
+
+(set-cmd-method! :say handle-room-say!)
+(set-cmd-method! :emote handle-room-emote!)
 
 ; Ambient room narration — the room's own voice, subject-less. The owner,
 ; scheduler, or designated trigger sets the scene ("a cat walks past the
 ; doorway"); occupants still use :say and :emote for themselves.
-(set-cmd-method! :narrate
-  (lambda (args msg)
-    (let* ((passage-form (and (pair? args)
-                              (pair? (cdr args))
-                              (bytes? (car (cdr args)))))
-           (text (if passage-form (car args) (join-words args)))
-           (approval (if passage-form (car (cdr args)) #f))
-           (redirect (if (and passage-form (pair? (cdr (cdr args))))
-                         (car (cdr (cdr args)))
-                         #f)))
-      (cond ((not (non-empty-string? text))
-             (reply-error msg "usage: :narrate <text> [approval] [redirect]"))
-            (passage-form
-             (if (not (traversal-narration-authorised? approval redirect msg))
-                 (reply-error msg "not authorised to narrate here")
-                 (let ((traveller (traversal-approval-traveller approval)))
-                   (if (non-empty-string? traveller)
-                       (broadcast-term-except traveller (list :narrate text))
-                       (broadcast-term (list :narrate text)))
-                   (reply-ok msg))))
-            ((narrate-authorised? msg)
-             (begin
-               (broadcast-term (list :narrate text))
-               (reply-ok msg)))
-            (else
-             (reply-error msg "not authorised to narrate here"))))))
+(define (handle-room-narrate! args msg)
+  (let* ((approval (arg-at-or-false args 1))
+         (passage-form (and (pair? args)
+                            (pair? (cdr args))
+                            (bytes? approval)))
+         (text (if passage-form (car args) (join-words args)))
+         (redirect (if (and passage-form (pair? (cdr (cdr args))))
+                       (arg-at-or-false args 2)
+                       #f)))
+    (cond ((not (non-empty-string? text))
+           (reply-error msg "usage: :narrate <text> [approval] [redirect]"))
+          (passage-form
+           (if (not (traversal-narration-authorised? approval redirect msg))
+               (reply-error msg "not authorised to narrate here")
+               (let ((traveller (traversal-approval-traveller approval)))
+                 (if (non-empty-string? traveller)
+                     (broadcast-term-except traveller (list :narrate text))
+                     (broadcast-term (list :narrate text)))
+                 (reply-ok msg))))
+          ((narrate-authorised? msg)
+           (broadcast-term (list :narrate text))
+           (reply-ok msg))
+          (else
+           (reply-error msg "not authorised to narrate here")))))
+
+(set-cmd-method! :narrate handle-room-narrate!)
 
 ; Targeted narration: the same subject-less event, delivered to one child only.
-(set-cmd-method! :narrate-to
-  (lambda (args msg)
-    (let ((target (if (pair? args) (canonical-actor (car args)) #f))
-          (text (join-words (if (pair? args) (cdr args) '()))))
-      (cond ((not (narrate-authorised? msg))
-             (reply-error msg "not authorised to narrate here"))
-            ((not (non-empty-string? target))
-             (reply-error msg "usage: :narrate-to <did> <words...>"))
-            ((not (map? (child-ctx target)))
-             (reply-error msg "no such child in this room"))
-            ((non-empty-string? text)
-             (begin
-               (ma-send! target (list :event :narrate text))
-               (reply-ok msg)))
-            (else
-             (reply-error msg "usage: :narrate-to <did> <words...>"))))))
+(define (handle-room-narrate-to! args msg)
+  (let ((target (if (pair? args) (canonical-actor (car args)) #f))
+        (text (join-words (if (pair? args) (cdr args) '()))))
+    (cond ((not (narrate-authorised? msg))
+           (reply-error msg "not authorised to narrate here"))
+          ((not (non-empty-string? target))
+           (reply-error msg "usage: :narrate-to <did> <words...>"))
+          ((not (map? (child-ctx target)))
+           (reply-error msg "no such child in this room"))
+          ((non-empty-string? text)
+           (ma-send! target (list :event :narrate text))
+           (reply-ok msg))
+          (else
+           (reply-error msg "usage: :narrate-to <did> <words...>")))))
+
+(set-cmd-method! :narrate-to handle-room-narrate-to!)
 
 ; The designated trigger actor, for avatar-side trigger management.
 (set-rpc-method! :trigger?
@@ -1837,16 +1866,15 @@
           (else
            (request-new-room! msg did direction back target custom-init custom-behaviour)))))
 
-(set-cmd-method! :dig
-  (lambda (args msg)
-    (let ((did (owner)))
-      (require-valid-owner did msg
-        (lambda ()
-          (require-owner msg
-            (lambda ()
-              (if (and (pair? args) (is-did-url? (car args)))
-                  (handle-dig-rebind! args msg)
-                  (handle-dig-build! did args msg)))))))))
+(define (handle-room-dig! args msg)
+  (let ((did (owner)))
+    (require-builder msg
+      (lambda ()
+        (if (and (pair? args) (is-did-url? (car args)))
+            (handle-dig-rebind! args msg)
+            (handle-dig-build! did args msg))))))
+
+(set-cmd-method! :dig handle-room-dig!)
 
 (define (exit-names-for passage)
   (let loop ((entries (map->alist (exits-map))) (acc '()))
@@ -1908,20 +1936,17 @@
             (if (map? ctx) (broadcast-term (list :fill ctx direction)) #f))
           (reply-ok msg)))))
 
-(set-cmd-method! :fill
-  (lambda (args msg)
-    (let ((arg (if (null? args) #f (car args))))
-      (cond ((bytes? arg)
-             (handle-fill-broadcast! msg arg))
-            ((not (non-empty-string? arg))
-             (reply-error msg "Usage: fill <direction>"))
-            (else
-             (let ((did (owner)))
-               (require-valid-owner did msg
-                 (lambda ()
-                   (require-owner msg
-                     (lambda ()
-                       (handle-local-fill! msg arg)))))))))))
+(define (handle-room-fill! args msg)
+  (let ((arg (arg-at-or-false args 0)))
+    (cond ((bytes? arg)
+           (handle-fill-broadcast! msg arg))
+          ((not (non-empty-string? arg))
+           (reply-error msg "Usage: fill <direction>"))
+          (else
+           (require-builder msg
+             (lambda () (handle-local-fill! msg arg)))))))
+
+(set-cmd-method! :fill handle-room-fill!)
 
 (set-meta-method! :child
   (lambda (args msg)

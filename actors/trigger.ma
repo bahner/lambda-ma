@@ -246,19 +246,20 @@
         (fire-rule! rule concern)
         #f)))
 
+(define (rule-message method concern text bindings)
+  (if (equal? method :narrate-to)
+      (if (null? text)
+          (list :narrate-to concern)
+          (list :narrate-to concern (render-words text bindings)))
+      (if (null? text)
+          (list method)
+          (list method (render-words text bindings)))))
+
 (define (fire-rule! rule concern)
   (let* ((method (normalise-method (map-ref rule "method" #f)))
          (text (map-ref rule "text" '()))
          (bindings (make-bindings concern)))
-    (if (equal? method :narrate-to)
-        (ma-send! (node-parent)
-          (if (null? text)
-              (list :narrate-to concern)
-              (list :narrate-to concern (render-words text bindings))))
-        (ma-send! (node-parent)
-          (if (null? text)
-              (list method)
-              (list method (render-words text bindings)))))))
+    (ma-send! (node-parent) (rule-message method concern text bindings))))
 
 ; ── Template expressions ────────────────────────────────────────────────────
 ; The action text is either a plain string or a list of parts: literal strings
@@ -576,23 +577,27 @@
 
 ; Counter rules: :trigger <id> <counter> [did <did>] [once|count N|every N|
 ; within S|random N] <method> <text...>.
+(define (parse-did-arg tail)
+  (if (and (pair? tail) (word=? (car tail) "did") (pair? (cdr tail)))
+      (cons (normalise-name (cadr tail)) (cddr tail))
+      (cons #f tail)))
+
 (define (parse-counter-rule id counter tail)
-  (let* ((did (if (and (pair? tail) (word=? (car tail) "did") (pair? (cdr tail)))
-                  (normalise-name (cadr tail))
-                  #f))
-         (tail (if did (cddr tail) tail))
+  (let* ((did-pair (parse-did-arg tail))
+         (did (car did-pair))
+         (tail (cdr did-pair))
          (cond-result (flat-condition tail))
          (cond-key (if cond-result (car cond-result) "every"))
          (cond-value (if cond-result (cadr cond-result) 1))
          (tail (if cond-result (caddr cond-result) tail))
          (method (normalise-method (arg-at-or-false tail 0)))
-         (text (if (pair? tail) (cdr tail) '())))
-    (let ((rule (make-map "id" id
-                          "on" counter
-                          "method" method
-                          "text" text)))
-      (let ((rule (map-set rule cond-key cond-value)))
-        (if did (map-set rule "did" did) rule)))))
+         (text (if (pair? tail) (cdr tail) '()))
+         (rule (make-map "id" id
+                         "on" counter
+                         "method" method
+                         "text" text))
+         (rule (map-set rule cond-key cond-value)))
+    (if did (map-set rule "did" did) rule)))
 
 (define (without-rule-id rules id)
   (cond ((null? rules) '())
@@ -600,9 +605,7 @@
         (else (cons (car rules) (without-rule-id (cdr rules) id)))))
 
 (define (remove-rule rules id)
-  (cond ((null? rules) '())
-        ((equal? (map-ref (car rules) "id" #f) id) (cdr rules))
-        (else (cons (car rules) (remove-rule (cdr rules) id)))))
+  (without-rule-id rules id))
 
 ; ── Automatic counting (room broadcasts) ────────────────────────────────────
 ; The trigger actor is a child of the room, so every room event reaches it

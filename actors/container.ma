@@ -7,36 +7,17 @@
 ; Persistent state accessors. owner/set-owner!/recovery-secret/set-recovery-secret!/
 ; recovery-secret/set-recovery-secret!/owner-caller? live in node.ma.
 (define (name)
-  (let ((n (get-prop "name")))
-    (if n n "container")))
+  (prop-value-or "name" "container"))
 
 (define (description)
-  (let ((d (get-prop "description")))
-    (if d d "A small movable container.")))
+  (prop-value-or "description" "A small movable container."))
 
 (define (nick)
-  (let ((n (get-prop "nick")))
-    (if n n (name))))
-
-(define (locked?)
-  (equal? (get-prop "locked") "true"))
-
-(define (lock-secret)
-  (get-prop "lock-secret"))
-
-(define (set-lock-secret! secret)
-  (if (non-empty-string? secret)
-      (set-prop! "lock-secret" secret)
-      #f)
-  (ma-save-state!))
+  (prop-value-or "nick" (name)))
 
 (define (locked-message)
   (let ((text (get-prop "locked-message")))
     (if (non-empty-string? text) text "The container is locked.")))
-
-(define (set-locked! value)
-  (set-prop! "locked" (if value "true" "false"))
-  (ma-save-state!))
 
 (define (closed?)
   (equal? (get-prop "closed") "true"))
@@ -127,9 +108,7 @@
            (< confirmed-rev (container-ctx-rev)))))
 
   (define (node-children-query-error msg)
-    (cond ((locked?) (locked-message))
-          ((closed?) (locked-message))
-          (else #f)))
+    (if (or (locked?) (closed?)) (locked-message) #f))
 
   (define (node-children-query-authorised? msg) #t)
   (define (node-children-query-text) (contents-text))
@@ -137,12 +116,6 @@
 ; Caller and reply helpers.
 (define (reply-locked msg)
   (reply-error msg (locked-message)))
-
-(define (generate-action-id)
-  (string-append
-    (number->string (ma-random 9223372036854775807))
-    "-"
-    (number->string (ma-random 9223372036854775807))))
 
 (define (container-look-text)
   (string-append
@@ -154,12 +127,8 @@
 (set-rpc-method! :about
   (lambda (args msg)
     (reply-ok-with msg
-      (string-append
-        (name) "\n"
-        (description) "\n"
-        "owner: " (if (owner) (owner) "(none)") "\n"
-        "parent: " (if (equal? (node-parent) "") "(none)" (node-parent)) "\n"
-        "locked: " (if (locked?) "true" "false")))))
+      (node-about-text
+        (string-append "\nlocked: " (if (locked?) "true" "false"))))))
 
 (set-rpc-method! :look
   (lambda (args msg)
@@ -182,133 +151,144 @@
         (reply-locked msg)
         (reply-ok-with msg (prune-dead-local-children!)))))
 
+(define (container-send-put-failure! put-ctx reason)
+  (ma-send! (canonical-actor (map-ref put-ctx "requestor" ""))
+            (list :put-event
+                  (map-set (map-set put-ctx "status" "failed") "reason" reason))))
+
+(define (container-handle-put-from-root! put-ctx msg)
+  (let ((self-url (canonical-actor (self))))
+    (if (same-actor? self-url (canonical-actor (map-ref put-ctx "item" "")))
+        ; Root → this container is the item: drive movement.
+        (begin
+          (propose-node-parent! (map-ref put-ctx "container" ""))
+          (reply-ok msg))
+        ; Root → this container is the target: admission check.
+        (begin
+          (cond ((or (locked?) (closed?))
+                 (container-send-put-failure! put-ctx (locked-message)))
+                ((>= (node-children-count) (node-max-children))
+                 (container-send-put-failure! put-ctx "container is full"))
+                (else #f))
+          (reply-ok msg)))))
+
+(define (container-put-initiate! caller rest msg)
+  (cond ((not (node-transfer-caller-authorised? caller msg))
+         (reply-error msg "not authorised to put this container"))
+        ((null? rest)
+         (reply-error msg "usage: :put <container-did-url>"))
+        ((not (is-did-url? (car rest)))
+         (reply-error msg ":put requires a container DID-URL"))
+        (else
+         (let* ((target (canonical-actor (car rest)))
+                (id (generate-transfer-id))
+                (put-ctx (make-map "action" "put"
+                                   "id" id
+                                   "requestor" caller
+                                   "item" (canonical-actor (self))
+                                   "container" target)))
+           (ma-send! (root) (list :put-request put-ctx))
+           (reply-ok-with msg id)))))
+
 ; :put has three callers:
 ;   1. Avatar/parent → initiate: auth-gated, sends :put-request to root, replies with id.
 ;   2. Root → this-as-item: drives propose-node-parent! to target container.
 ;   3. Root → this-as-target: admission check; notifies requestor on refusal.
-(set-rpc-method! :put
-  (lambda (args msg)
-    (if (node-caller-is-local-root? msg)
-        (if (and (not (null? args)) (map? (car args)))
-            (let ((put-ctx (car args)))
-              (if (same-actor? (canonical-actor (self))
-                               (canonical-actor (map-ref put-ctx "item" "")))
-                  ; Root → this container is the item: drive movement.
-                  (begin (propose-node-parent! (map-ref put-ctx "container" ""))
-                         (reply-ok msg))
-                  ; Root → this container is the target: admission check.
-                  (begin
-                    (cond ((or (locked?) (closed?))
-                           (ma-send! (canonical-actor (map-ref put-ctx "requestor" ""))
-                                     (list :put-event (map-set (map-set put-ctx "status" "failed")
-                                                               "reason" (locked-message)))))
-                          ((>= (node-children-count) (node-max-children))
-                           (ma-send! (canonical-actor (map-ref put-ctx "requestor" ""))
-                                     (list :put-event (map-set (map-set put-ctx "status" "failed")
-                                                               "reason" "container is full"))))
-                          (else #f))
-                    (reply-ok msg))))
-            (reply-error msg "usage: :put <put-ctx>"))
-        ; Avatar/parent initiates: validate auth, send :put-request to root.
-        (let ((caller (node-effective-did args msg))
-              (rest (node-effective-args args msg)))
-          (cond ((not (node-transfer-caller-authorised? caller msg))
-                 (reply-error msg "not authorised to put this container"))
-                ((null? rest)
-                 (reply-error msg "usage: :put <container-did-url>"))
-                ((not (is-did-url? (car rest)))
-                 (reply-error msg ":put requires a container DID-URL"))
-                (else
-                 (let* ((target (canonical-actor (car rest)))
-                        (id (generate-action-id))
-                        (put-ctx (make-map "action" "put"
-                                           "id" id
-                                           "requestor" caller
-                                           "item" (canonical-actor (self))
-                                           "container" target)))
-                   (ma-send! (root) (list :put-request put-ctx))
-                   (reply-ok-with msg id))))))))
+(define (handle-container-put! args msg)
+  (if (node-caller-is-local-root? msg)
+      (if (and (not (null? args)) (map? (car args)))
+          (container-handle-put-from-root! (car args) msg)
+          (reply-error msg "usage: :put <put-ctx>"))
+      ; Avatar/parent initiates: validate auth, send :put-request to root.
+      (container-put-initiate! (node-effective-did args msg)
+                               (node-effective-args args msg)
+                               msg)))
+
+(set-rpc-method! :put handle-container-put!)
+
+(define (container-handle-take-relay! take-ctx msg)
+  ; Root relays :take <take-ctx> when this container is itself the item
+  ; being taken out of another container. Cross-runtime safe: validate
+  ; against the containing container's runtime root and that it is our
+  ; current parent (take-relay-authorised? in node.ma).
+  (if (take-relay-authorised? take-ctx msg)
+      (begin
+        (propose-node-hold! (map-ref take-ctx "requestor" ""))
+        (reply-ok msg))
+      (reply-error msg "take ctx not authorised")))
+
+(define (container-take-initiate! args msg)
+  ; Avatar initiates a take-from-this-container: lock + child checks, then
+  ; forward :take-request to root and reply with an id.
+  (cond ((or (locked?) (closed?))
+         (reply-locked msg))
+        ((null? args)
+         (reply-error msg "usage: :take <item-did-url>"))
+        ((not (is-did-url? (car args)))
+         (reply-error msg ":take requires a DID-URL"))
+        ((not (child-ctx (canonical-actor (car args))))
+         (reply-error msg "item not in this container"))
+        (else
+         (let* ((id (generate-transfer-id))
+                (take-ctx (make-map "action" "take"
+                                    "id" id
+                                    "requestor" (msg-from msg)
+                                    "item" (canonical-actor (car args))
+                                    "container" (canonical-actor (self)))))
+           (ma-send! (root) (list :take-request take-ctx))
+           (reply-ok-with msg id)))))
 
 ; :take has two callers:
 ;   1. Avatar → initiate take-from-this-container: validates lock and child
 ;      presence, then forwards :take-request to root and replies with an id.
 ;   2. Root → this-container-is-the-item: drives propose-node-hold! to the
 ;      requestor, exactly like thing.ma/agent.ma's item-side :take.
-(set-rpc-method! :take
-  (lambda (args msg)
-    (if (and (not (null? args)) (map? (car args)))
-        ; Root relays :take <take-ctx> when this container is itself the item
-        ; being taken out of another container. Cross-runtime safe: validate
-        ; against the containing container's runtime root and that it is our
-        ; current parent (take-relay-authorised? in node.ma).
-        (if (take-relay-authorised? (car args) msg)
-            (begin
-              (propose-node-hold! (map-ref (car args) "requestor" ""))
-              (reply-ok msg))
-            (reply-error msg "take ctx not authorised"))
-        ; Avatar initiates a take-from-this-container: lock + child checks, then
-        ; forward :take-request to root and reply with an id.
-        (cond ((or (locked?) (closed?))
-               (reply-locked msg))
-              ((null? args)
-               (reply-error msg "usage: :take <item-did-url>"))
-              ((not (is-did-url? (car args)))
-               (reply-error msg ":take requires a DID-URL"))
-              ((not (child-ctx (canonical-actor (car args))))
-               (reply-error msg "item not in this container"))
-              (else
-               (let* ((id (generate-action-id))
-                      (take-ctx (make-map
-                                   "action" "take"
-                                   "id" id
-                                   "requestor" (msg-from msg)
-                                   "item" (canonical-actor (car args))
-                                   "container" (canonical-actor (self)))))
-                 (ma-send! (root) (list :take-request take-ctx))
-                 (reply-ok-with msg id)))))))
+(define (handle-container-take! args msg)
+  (if (and (not (null? args)) (map? (car args)))
+      (container-handle-take-relay! (car args) msg)
+      (container-take-initiate! args msg)))
 
-(set-rpc-method! :lock
-  (lambda (args msg)
-        (let ((did (node-effective-did args msg))
-          (rest (node-effective-args args msg)))
-      (cond ((not (node-owner-did? did))
-             (reply-error msg "only owner may lock this container"))
-            (else
-             (begin
-               (if (null? rest) #f (set-lock-secret! (join-words rest)))
-               (set-locked! #t)
-               (reply-ok-with msg "locked")))))))
+(set-rpc-method! :take handle-container-take!)
 
-(set-rpc-method! :unlock
-  (lambda (args msg)
-    (let ((did (node-effective-did args msg))
-          (rest (node-effective-args args msg)))
-      (cond ((and (not (node-owner-did? did))
-                  (or (null? rest)
-                      (not (equal? (join-words rest) (lock-secret)))))
-             (reply-error msg "only owner or lock secret may unlock this container"))
-            (else
-             (begin
-               (set-locked! #f)
-               (reply-ok-with msg "unlocked")))))))
-
-(set-rpc-method! :open
-  (lambda (args msg)
-    (cond ((not (owner-caller? msg))
-           (reply-error msg "only owner may open this container"))
+(define (handle-container-lock! args msg)
+  (let ((did (node-effective-did args msg))
+        (rest (node-effective-args args msg)))
+    (cond ((not (node-owner-did? did))
+           (reply-error msg "only owner may lock this container"))
           (else
-           (begin
-             (set-closed! #f)
-             (reply-ok-with msg "open"))))))
+           (if (not (null? rest)) (set-lock-secret! (join-words rest)) #f)
+           (set-locked! #t)
+           (reply-ok-with msg "locked")))))
 
-(set-rpc-method! :close
-  (lambda (args msg)
-    (cond ((not (owner-caller? msg))
-           (reply-error msg "only owner may close this container"))
+(define (handle-container-unlock! args msg)
+  (let ((did (node-effective-did args msg))
+        (rest (node-effective-args args msg)))
+    (cond ((and (not (node-owner-did? did))
+                (or (null? rest)
+                    (not (equal? (join-words rest) (lock-secret)))))
+           (reply-error msg "only owner or lock secret may unlock this container"))
           (else
-           (begin
-             (set-closed! #t)
-             (reply-ok-with msg "closed"))))))
+           (set-locked! #f)
+           (reply-ok-with msg "unlocked")))))
+
+(define (handle-container-open! args msg)
+  (cond ((not (owner-caller? msg))
+         (reply-error msg "only owner may open this container"))
+        (else
+         (set-closed! #f)
+         (reply-ok-with msg "open"))))
+
+(define (handle-container-close! args msg)
+  (cond ((not (owner-caller? msg))
+         (reply-error msg "only owner may close this container"))
+        (else
+         (set-closed! #t)
+         (reply-ok-with msg "closed"))))
+
+(set-rpc-method! :lock handle-container-lock!)
+(set-rpc-method! :unlock handle-container-unlock!)
+(set-rpc-method! :open handle-container-open!)
+(set-rpc-method! :close handle-container-close!)
 
 (set-rpc-method! :set-recovery-secret handle-node-set-recovery-secret!)
 

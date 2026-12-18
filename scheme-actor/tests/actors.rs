@@ -5382,3 +5382,43 @@ fn faucet_item_recycle_is_owner_only_and_class_values_are_shared() {
     );
     assert_eq!(eval_str(r#"(get-prop "reply-sender:7")"#, &env), frag);
 }
+
+#[test]
+fn faucet_item_parent_ctx_update_helper_tracks_room_here_only() {
+    let env = faucet_setup();
+    eval_all(
+        r#"
+        (set-item-record! "gold-helper"
+          (make-map "parent" "did:ma:runtime#room"
+                    "pending-parent" ""
+                    "here" ""
+                    "parent-ctx" (make-map)))
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    assert_eq!(
+        eval_str(
+            r#"(map-ref (item-updated-parent-ctx "gold-helper"
+                           (item-record "gold-helper")
+                           (make-map "parent-ctx" (make-map "kind" "room"))
+                           "did:ma:runtime#room")
+                       "here")"#,
+            &env
+        ),
+        "did:ma:runtime#room"
+    );
+    // A non-room parent never rewrites the item's cached `here`.
+    assert_eq!(
+        eval_str(
+            r#"(map-ref (item-updated-parent-ctx "gold-helper"
+                           (item-record "gold-helper")
+                           (make-map "parent-ctx" (make-map "kind" "thing"))
+                           "did:ma:runtime#room")
+                       "here")"#,
+            &env
+        ),
+        ""
+    );
+}

@@ -54,9 +54,7 @@
         (else (list-ref-at (cdr xs) (- idx 1)))))
 
 (define (arg-at-or-false args index)
-  (cond ((null? args) #f)
-        ((= index 0) (car args))
-        (else (arg-at-or-false (cdr args) (- index 1)))))
+  (list-ref-at args index))
 
 (define (non-empty-string? value)
   (and (string? value) (not (equal? value ""))))
@@ -79,6 +77,15 @@
   (let ((value (map-ref ctx key #f)))
     (or (not value) (string? value))))
 
+(define ctx-optional-text-keys
+  (list "actor" "did" "inv" "root" "name" "nick"
+        "description" "text" "exit" "src" "dst"))
+
+(define (ctx-optional-text-keys-valid? ctx keys)
+  (cond ((null? keys) #t)
+        ((not (ctx-optional-text-valid? ctx (car keys))) #f)
+        (else (ctx-optional-text-keys-valid? ctx (cdr keys)))))
+
 (define (ctx-kind-valid? kind)
   (or (equal? kind "thing")
       (equal? kind "agent")
@@ -94,23 +101,8 @@
        (ctx-kind-valid? (ctx-text ctx "kind"))
        (non-empty-string? (ctx-text ctx "parent"))
        (non-empty-string? (ctx-text ctx "protocol"))
-      (ctx-optional-text-valid? ctx "actor")
-       (ctx-optional-text-valid? ctx "did")
-      (ctx-optional-text-valid? ctx "inv")
-       (ctx-optional-text-valid? ctx "root")
-      (ctx-optional-text-valid? ctx "parent")
-      (ctx-optional-text-valid? ctx "protocol")
-       (ctx-optional-text-valid? ctx "name")
-       (ctx-optional-text-valid? ctx "nick")
-       (ctx-optional-text-valid? ctx "description")
-       (ctx-optional-text-valid? ctx "text")
-      (ctx-optional-text-valid? ctx "exit")
-      (ctx-optional-text-valid? ctx "src")
-      (ctx-optional-text-valid? ctx "dst")))
+       (ctx-optional-text-keys-valid? ctx ctx-optional-text-keys)))
 
-(define (valid-ctx? ctx msg)
-  (and (ctx-shape-valid? ctx)
-       (ctx-sender-valid? ctx msg)))
 
 (define (ctx-kind-shape? ctx kind)
   (and (ctx-shape-valid? ctx)

@@ -37,32 +37,13 @@
 (register-ctx-props! (list "endpoints" "owner" "name" "nick" "description" "locked"))
 
 (define (name)
-  (let ((n (get-prop "name")))
-    (if n n "A passage")))
+  (prop-value-or "name" "A passage"))
 
 (define (nick)
-  (let ((n (get-prop "nick")))
-    (if n n (name))))
+  (prop-value-or "nick" (name)))
 
 (define (description)
-  (let ((d (get-prop "description")))
-    (if d d "A passage between rooms.")))
-
-(define (locked?)
-  (equal? (get-prop "locked") "true"))
-
-(define (set-locked! value)
-  (set-prop! "locked" (if value "true" "false"))
-  (ma-save-state!))
-
-(define (lock-secret)
-  (get-prop "lock-secret"))
-
-(define (set-lock-secret! secret)
-  (if (non-empty-string? secret)
-      (set-prop! "lock-secret" secret)
-      #f)
-  (ma-save-state!))
+  (prop-value-or "description" "A passage between rooms."))
 
 (define (owner-caller? msg)
   (let ((o (owner)))
@@ -318,26 +299,22 @@
           (else
            (approve-and-enter! intent-bytes intent #f payload location now)))))
 
+(define (narrate-if-present target text approval)
+  (when (non-empty-string? text)
+    (ma-send! (canonical-actor target)
+              (if approval
+                  (list :narrate text approval)
+                  (list :narrate text)))))
+
 (define (narrate-traversal! subject approval-bytes record destination)
   (let* ((approval (traverse-approval-statement approval-bytes))
          (p (statement-payload approval))
          (texts (if (map? p) (map-ref p "texts" #f) #f)))
     (if (map? texts)
         (begin
-          (let ((oarrive (ctx-text texts "oarrive")))
-            (if (non-empty-string? oarrive)
-                (ma-send! (canonical-actor destination)
-                          (list :narrate oarrive approval-bytes))
-                #f))
-          (let ((oleave (ctx-text texts "oleave")))
-            (if (non-empty-string? oleave)
-                (ma-send! (canonical-actor (ctx-text record "location"))
-                          (list :narrate oleave approval-bytes))
-                #f))
-          (let ((arrive (ctx-text texts "arrive")))
-            (if (non-empty-string? arrive)
-                (ma-send! (canonical-actor subject) (list :narrate arrive))
-                #f)))
+          (narrate-if-present destination (ctx-text texts "oarrive") approval-bytes)
+          (narrate-if-present (ctx-text record "location") (ctx-text texts "oleave") approval-bytes)
+          (narrate-if-present subject (ctx-text texts "arrive") #f))
         #f)))
 
 (define (handle-commit! msg payload)
@@ -518,10 +495,6 @@
 (define (lock-authorised? msg)
   (prop-caller-authorised? msg))
 
-(define (global-key)
-  (let ((k (ma-get-config-key "global_key")))
-    (if (non-empty-string? k) k #f)))
-
 (set-rpc-method! :locked?
   (lambda (args msg)
     (reply-ok-with msg (if (locked?) "true" "false"))))
@@ -558,54 +531,65 @@
           (set-locked! #t)
           (reply-ok-with msg "locked")))))
 
+(define (unlock-secret-valid? secret)
+  (and secret
+       (or (equal? secret (lock-secret))
+           (let ((key (global-key)))
+             (and key (equal? secret key))))))
+
 (set-rpc-method! :unlock
   (lambda (args msg)
     (let ((secret (if (null? args) #f (join-words args))))
-      (cond ((and secret (equal? secret (lock-secret)))
-             (set-locked! #f)
-             (reply-ok-with msg "unlocked"))
-            ((and secret (global-key) (equal? secret (global-key)))
-             (set-locked! #f)
-             (reply-ok-with msg "unlocked"))
-            (else
-             (reply-error msg "present the lock secret or the runtime global key"))))))
+      (if (unlock-secret-valid? secret)
+          (begin
+            (set-locked! #f)
+            (reply-ok-with msg "unlocked"))
+          (reply-error msg "present the lock secret or the runtime global key")))))
 
-(set-cmd-method! :fill
-  (lambda (args msg)
-    (let ((request (if (null? args) #f (car args))))
-      (cond ((not (bytes? request))
-             (reply-error msg "fill requires a signed request"))
-            (else
-             (let* ((req (signed-statement request))
-                    (rp (statement-payload req))
-                    (now (traversal-now msg)))
-               (cond ((not (map? req))
-                      (reply-error msg "invalid fill request"))
-                     ((not (equal? (statement-issuer req) (msg-from msg)))
-                      (reply-error msg "fill request must be signed by the sender"))
-                     ((not (equal? (ctx-text rp "fill") "passage"))
-                      (reply-error msg "not a passage fill request"))
-                     ((not (equal? (ctx-text rp "passage") (self)))
-                      (reply-error msg "fill request names another passage"))
-                     ((not (or (owner-caller? msg) (member-endpoint? (msg-from msg))))
-                      (reply-error msg "fill requires the owner or an initial endpoint"))
-                     ((not (traversal-fresh? (map-ref rp "expiresAt" #f) now))
-                      (reply-error msg "fill request has expired"))
-                     (else
-                      (let ((broadcast
-                             (sign (make-map "fill" "passage"
-                                             "passage" (self)
-                                             "request" request
-                                             "checkedAt" now
-                                             "expiresAt" (+ now 30)))))
-                        (let loop ((rooms (endpoints)))
-                          (if (null? rooms)
-                              #f
-                              (begin
-                                (ma-send! (canonical-actor (car rooms))
-                                          (list :fill broadcast))
-                                (loop (cdr rooms)))))
-                        (ma-end))))))))))
+(define (fill-request-error req rp msg now)
+  (cond ((not (map? req))
+         "invalid fill request")
+        ((not (equal? (statement-issuer req) (msg-from msg)))
+         "fill request must be signed by the sender")
+        ((not (equal? (ctx-text rp "fill") "passage"))
+         "not a passage fill request")
+        ((not (equal? (ctx-text rp "passage") (self)))
+         "fill request names another passage")
+        ((not (or (owner-caller? msg) (member-endpoint? (msg-from msg))))
+         "fill requires the owner or an initial endpoint")
+        ((not (traversal-fresh? (map-ref rp "expiresAt" #f) now))
+         "fill request has expired")
+        (else #f)))
+
+(define (send-fill-to-endpoints! broadcast)
+  (let loop ((rooms (endpoints)))
+    (if (null? rooms)
+        #f
+        (begin
+          (ma-send! (canonical-actor (car rooms)) (list :fill broadcast))
+          (loop (cdr rooms))))))
+
+(define (handle-passage-fill! args msg)
+  (let ((request (arg-at-or-false args 0)))
+    (if (not (bytes? request))
+        (reply-error msg "fill requires a signed request")
+        (let* ((req (signed-statement request))
+               (rp (statement-payload req))
+               (now (traversal-now msg))
+               (error (fill-request-error req rp msg now)))
+          (cond (error
+                 (reply-error msg error))
+                (else
+                 (let ((broadcast
+                        (sign (make-map "fill" "passage"
+                                        "passage" (self)
+                                        "request" request
+                                        "checkedAt" now
+                                        "expiresAt" (+ now 30)))))
+                   (send-fill-to-endpoints! broadcast)
+                   (ma-end))))))))
+
+(set-cmd-method! :fill handle-passage-fill!)
 (define (about-text)
   (string-append
     (name) "\n"

@@ -7,6 +7,28 @@
   (let ((value (get-prop "parent")))
     (if (non-empty-string? value) (canonical-actor value) "")))
 
+(define (node-parent-text)
+  (let ((parent (node-parent)))
+    (if (equal? parent "") "(none)" parent)))
+
+; Shared lock state for containers and passages. Locking is presentation and
+; route consent owned by the actor itself, never a parallel child collection.
+(define (locked?)
+  (equal? (get-prop "locked") "true"))
+
+(define (set-locked! value)
+  (set-prop! "locked" (if value "true" "false"))
+  (ma-save-state!))
+
+(define (lock-secret)
+  (get-prop "lock-secret"))
+
+(define (set-lock-secret! secret)
+  (if (non-empty-string? secret)
+      (set-prop! "lock-secret" secret)
+      #f)
+  (ma-save-state!))
+
 ; The general `fixed` prop: when true, the node cannot be relocated at all —
 ; :hold, :set-parent, :put, and the item-side :take relay all refuse. Only the
 ; owner may set/clear it via :prop, so a fixed node stays put until the owner
@@ -58,6 +80,17 @@
 (define (node-description)
   (let ((value (get-prop "description")))
     (if (non-empty-string? value) value "A node.")))
+
+(define (node-about-text extra)
+  (string-append
+    (node-name) "\n"
+    (node-description) "\n"
+    "owner: " (if (owner) (owner) "(none)") "\n"
+    "parent: " (node-parent-text)
+    extra))
+
+(define (node-look-text)
+  (string-append (node-name) "\n" (node-description)))
 
 ; Cascaded down from the room via handle-node-here! below; carried in our own
 ; ctx so peers can check same-room co-location without asking root.
@@ -514,6 +547,13 @@
 (define (room-node?)
   (equal? (node-protocol) "/ma/room/0.0.1"))
 
+(define (send-here-to-children! here)
+  (let loop ((ctxs (child-ctxs)))
+    (when (not (null? ctxs))
+      (ma-send! (canonical-actor (ctx-text (car ctxs) "actor"))
+                (list :here here))
+      (loop (cdr ctxs)))))
+
 (define (handle-node-here! args msg)
   (cond ((null? args)
          (reply-error msg "usage: :here <room-did-url>"))
@@ -523,15 +563,10 @@
         ((not (is-did-url? (car args)))
          (reply-error msg ":here requires a room DID-URL"))
         (else
-         (begin
-           (set-prop! "here" (car args))
-           (ma-save-state!)
-           (let loop ((ctxs (child-ctxs)))
-             (when (not (null? ctxs))
-               (ma-send! (canonical-actor (ctx-text (car ctxs) "actor"))
-                         (list :here (car args)))
-               (loop (cdr ctxs))))
-           (reply-ok msg)))))
+         (set-prop! "here" (car args))
+         (ma-save-state!)
+         (send-here-to-children! (car args))
+         (reply-ok msg))))
 
 (set-meta-method! :here handle-node-here!)
 
@@ -539,25 +574,21 @@
 ; reannounce through the normal parent handshake. The scheduler's older
 ; three-argument probe form keeps its :parent-report reply unchanged.
 (define (handle-node-report-parent! args msg)
-  (cond ((and (not (null? args))
-              (null? (cdr args))
-              (same-actor? (car args) (node-parent)))
-         ; A pending move means that committed parent is no longer the one to
-         ; announce to: the repair targets the destination instead.
-         (if (non-empty-string? (node-pending-parent))
-             (node-repair-parent-handshake!)
-             (announce-node-parent!)))
-        ((and (not (null? args))
-              (not (null? (cdr args)))
-              (not (null? (cdr (cdr args))))
-              (null? (cdr (cdr (cdr args)))))
-         (ma-send! (canonical-actor (msg-from msg))
-                   (list :parent-report
-                         (canonical-actor (self))
-                         (node-parent)
-                         (car (cdr args))
-                         (car (cdr (cdr args))))))
-        (else #f)))
+  (let ((count (list-length args)))
+    (cond ((and (= count 1) (same-actor? (car args) (node-parent)))
+           ; A pending move means that committed parent is no longer the one to
+           ; announce to: the repair targets the destination instead.
+           (if (non-empty-string? (node-pending-parent))
+               (node-repair-parent-handshake!)
+               (announce-node-parent!)))
+          ((= count 3)
+           (ma-send! (canonical-actor (msg-from msg))
+                     (list :parent-report
+                           (canonical-actor (self))
+                           (node-parent)
+                           (arg-at-or-false args 1)
+                           (arg-at-or-false args 2))))
+          (else #f))))
 
 ; A parent may ask a child to reannounce its authoritative ctx during a
 ; human-controlled container roll call. The response uses the ordinary
@@ -639,10 +670,8 @@
        (or (not (node-room-ctx? ctx)) (node-root?))))
 
 (define (node-orphanable-child-ctx? ctx)
-  (or (equal? (ctx-text ctx "kind") "thing")
-      (equal? (ctx-text ctx "kind") "agent")
-      (equal? (ctx-text ctx "kind") "container")
-      (equal? (ctx-text ctx "kind") "trigger")))
+  (member-string? (ctx-text ctx "kind")
+                  '("thing" "agent" "container" "trigger")))
 
 (define (node-root-orphan-ctx? ctx msg)
   (let ((actor (ctx-text ctx "actor"))
@@ -942,32 +971,39 @@
 ; :put-request to root, replies with a transfer id), then root → this-as-item
 ; drives propose-node-parent! to the target container. Identical for
 ; thing/agent/trigger; shared once here instead of duplicated per kind file.
+(define (handle-node-put-request! args msg)
+  (if (and (not (null? args)) (map? (car args)))
+      (begin (propose-node-parent! (map-ref (car args) "container" ""))
+             (reply-ok msg))
+      (reply-error msg "usage: :put <put-ctx>")))
+
+(define (handle-node-put-initiate! caller rest msg)
+  (cond ((not (node-transfer-caller-authorised? caller msg))
+         (reply-error msg "not authorised to put this item"))
+        ((null? rest)
+         (reply-error msg "usage: :put <container-did-url>"))
+        ((not (is-did-url? (car rest)))
+         (reply-error msg ":put requires a container DID-URL"))
+        (else
+         (let* ((container (canonical-actor (car rest)))
+                (id (generate-transfer-id))
+                (put-ctx (make-map "action" "put"
+                                   "id" id
+                                   "requestor" caller
+                                   "item" (canonical-actor (self))
+                                   "container" container)))
+           (ma-send! (root) (list :put-request put-ctx))
+           (reply-ok-with msg id)))))
+
 (define (handle-node-put! args msg)
-  (if (node-fixed?)
-      (reply-error msg "fixed node cannot be moved")
-      (if (node-caller-is-local-root? msg)
-          (if (and (not (null? args)) (map? (car args)))
-              (begin (propose-node-parent! (map-ref (car args) "container" ""))
-                     (reply-ok msg))
-              (reply-error msg "usage: :put <put-ctx>"))
-          (let ((caller (node-effective-did args msg))
-                (rest (node-effective-args args msg)))
-            (cond ((not (node-transfer-caller-authorised? caller msg))
-                   (reply-error msg "not authorised to put this item"))
-                  ((null? rest)
-                   (reply-error msg "usage: :put <container-did-url>"))
-                  ((not (is-did-url? (car rest)))
-                   (reply-error msg ":put requires a container DID-URL"))
-                  (else
-                   (let* ((container (canonical-actor (car rest)))
-                          (id (generate-transfer-id))
-                          (put-ctx (make-map "action" "put"
-                                             "id" id
-                                             "requestor" caller
-                                             "item" (canonical-actor (self))
-                                             "container" container)))
-                     (ma-send! (root) (list :put-request put-ctx))
-                     (reply-ok-with msg id))))))))
+  (cond ((node-fixed?)
+         (reply-error msg "fixed node cannot be moved"))
+        ((node-caller-is-local-root? msg)
+         (handle-node-put-request! args msg))
+        (else
+         (handle-node-put-initiate! (node-effective-did args msg)
+                                    (node-effective-args args msg)
+                                    msg))))
 
 ; Root relays :take <take-ctx> when this node is itself the item being taken
 ; out of a container (take-relay-authorised? in node.ma keeps it cross-runtime
@@ -979,34 +1015,41 @@
              (take-relay-authorised? (car args) msg))
     (propose-node-hold! (map-ref (car args) "requestor" ""))))
 
+(define (node-remove-child! actor ctx notify-departure?)
+  (if (and notify-departure? (child-ctx actor))
+      (node-child-departed! ctx)
+      #f)
+  (forget-child! actor)
+  (node-children-changed!))
+
+(define (handle-parent-departure! ctx msg)
+  (if (not (child-ctx-self-authentic-departure? ctx msg))
+      (reply-error msg "parent ctx actor must match sender")
+      (begin
+        (node-remove-child! (ctx-text ctx "actor") ctx #t)
+        (reply-ok msg))))
+
+(define (handle-root-orphan-child! ctx msg)
+  (let ((existing (child-ctx (ctx-text ctx "actor"))))
+    (cond ((not existing)
+           (reply-ok msg))
+          ((not (node-orphanable-child-ctx? existing))
+           (reply-error msg "root may orphan only thing, agent, container, or trigger children"))
+          (else
+           (node-remove-child! (ctx-text ctx "actor") ctx #f)
+           (reply-ok msg)))))
+
 (define (handle-node-parent args msg)
   (cond ((null? args)
-         (reply-ok-with msg (if (equal? (node-parent) "") "(none)" (node-parent))))
+         (reply-ok-with msg (node-parent-text)))
         ((not (null? (cdr args)))
          (reply-error msg "usage: :parent [ctx]"))
         ((child-departure-ctx? (car args))
-         (if (not (child-ctx-self-authentic-departure? (car args) msg))
-             (reply-error msg "parent ctx actor must match sender")
-             (begin
-               (if (child-ctx (ctx-text (car args) "actor"))
-                   (node-child-departed! (car args))
-                   #f)
-               (forget-child! (ctx-text (car args) "actor"))
-               (node-children-changed!)
-               (reply-ok msg))))
+         (handle-parent-departure! (car args) msg))
         ((node-root-orphan-ctx? (car args) msg)
-         (let ((existing (child-ctx (ctx-text (car args) "actor"))))
-           (cond ((not existing)
-                  (reply-ok msg))
-                 ((not (node-orphanable-child-ctx? existing))
-                  (reply-error msg "root may orphan only thing, agent, container, or trigger children"))
-                 (else
-                  (begin
-                    (forget-child! (ctx-text (car args) "actor"))
-                    (node-children-changed!)
-                    (reply-ok msg))))))
-                  ((not (child-ctx-valid? (car args)))
-                   (reply-error msg "parent ctx must include actor, parent, kind, protocol, name, nick, description"))
+         (handle-root-orphan-child! (car args) msg))
+        ((not (child-ctx-valid? (car args)))
+         (reply-error msg "parent ctx must include actor, parent, kind, protocol, name, nick, description"))
         ((not (child-ctx-self-authentic? (car args) msg))
          (reply-error msg "parent ctx actor must match sender"))
         ((node-child-admission-error (car args) msg)
@@ -1015,11 +1058,7 @@
          (reply-error msg "parent ctx is not admissible"))
         ((not (child-ctx-parent-is-self? (car args)))
          (begin
-           (if (child-ctx (ctx-text (car args) "actor"))
-               (node-child-departed! (car args))
-               #f)
-           (forget-child! (ctx-text (car args) "actor"))
-           (node-children-changed!)
+           (node-remove-child! (ctx-text (car args) "actor") (car args) #t)
            (reply-ok msg)))
         (else
          (begin
@@ -1031,12 +1070,12 @@
 
 (define (handle-node-parent? args msg)
   (if (null? args)
-      (reply-ok-with msg (if (equal? (node-parent) "") "(none)" (node-parent)))
+      (reply-ok-with msg (node-parent-text))
       (reply-error msg "usage: :parent?")))
 
 (define (handle-node-where? args msg)
   (if (null? args)
-      (reply-ok-with msg (if (equal? (node-parent) "") "(none)" (node-parent)))
+      (reply-ok-with msg (node-parent-text))
       (reply-error msg "usage: :where?")))
 
 (define (handle-node-children? args msg)
@@ -1074,9 +1113,7 @@
         (reply-error msg result))))
 
 (define (handle-node-root-orphan! args msg)
-  (cond ((or (null? args)
-             (null? (cdr args))
-             (not (null? (cdr (cdr args)))))
+  (cond ((not (= (list-length args) 2))
          (reply-error msg "usage: :orphan-root <owner> <old-parent>"))
         ((not (same-actor? (msg-from msg) (root)))
          (reply-error msg "only root may request orphan adoption"))
@@ -1123,68 +1160,80 @@
           (ma-send! old-parent (list :parent (node-ctx)))
           #f))))
 
+(define (handle-node-child-query! msg)
+  (let ((error (node-children-query-error msg)))
+    (cond (error
+           (reply-error msg error))
+          ((node-children-query-authorised? msg)
+           (reply-ok-with msg (node-children-query-text)))
+          (else
+           (reply-error msg "only owner may list children")))))
+
+(define (handle-node-child-traversal! ctx commit msg)
+  (if (node-child-commit-valid? ctx commit msg)
+      (begin
+        (commit-node-parent! ctx)
+        (node-confirm-parent!)
+        (reply-ok msg))
+      (reply-error msg "child ctx must carry a valid traversal commit")))
+
+(define (handle-node-child-refresh! ctx msg)
+  (if (not (same-actor? (ctx-text ctx "actor") (self)))
+      (reply-error msg "child ctx actor must match self")
+      (begin
+        (apply-node-parent-ctx! (map-delete ctx "parent-ctx"))
+        (set-parent-ctx! ctx)
+        (sync-node-here-to-parent!)
+        (if (same-actor? (msg-from msg) (node-parent))
+            (node-confirm-parent!)
+            #f)
+        (reply-ok msg))))
+
+(define (handle-node-child-commit! ctx msg)
+  (cond ((not (node-confirmation-valid? ctx msg))
+         (reply-error msg "child ctx must name self and come from target parent"))
+        ((node-confirmation-stale? ctx)
+         (node-confirm-parent!)
+         (reply-ok msg))
+        (else
+         (commit-node-parent! ctx)
+         (node-confirm-parent!)
+         (reply-ok msg))))
+
 (define (handle-node-child args msg)
   (cond ((null? args)
-    (cond ((node-children-query-error msg)
-      (reply-error msg (node-children-query-error msg)))
-     ((node-children-query-authorised? msg)
-      (reply-ok-with msg (node-children-query-text)))
-     (else
-      (reply-error msg "only owner may list children"))))
+         (handle-node-child-query! msg))
         ((and (pair? args) (pair? (cdr args)) (null? (cdr (cdr args))))
-         (let ((ctx (car args))
-               (commit (car (cdr args))))
-           (if (node-child-commit-valid? ctx commit msg)
-               (begin
-                 (commit-node-parent! ctx)
-                 (node-confirm-parent!)
-                 (reply-ok msg))
-               (reply-error msg "child ctx must carry a valid traversal commit"))))
+         (handle-node-child-traversal! (car args) (car (cdr args)) msg))
         ((not (null? (cdr args)))
          (reply-error msg "usage: :child [ctx]"))
         ; Refresh: current parent updates our ctx without changing the relationship.
         ; No pending-parent needed — the sender is already our committed parent.
         ((same-actor? (node-parent) (ctx-text (car args) "parent"))
-         (if (not (same-actor? (ctx-text (car args) "actor") (self)))
-             (reply-error msg "child ctx actor must match self")
-             (begin
-               (apply-node-parent-ctx! (map-delete (car args) "parent-ctx"))
-               (set-parent-ctx! (car args))
-               (sync-node-here-to-parent!)
-               (if (same-actor? (msg-from msg) (node-parent))
-                   (node-confirm-parent!)
-                   #f)
-               (reply-ok msg))))
-        ; New parent commit: requires pending-parent set by propose-node-parent!/hold!.
-        ((not (node-confirmation-valid? (car args) msg))
-         (reply-error msg "child ctx must name self and come from target parent"))
-          ((node-confirmation-stale? (car args))
-           (node-confirm-parent!)
-           (reply-ok msg))
+         (handle-node-child-refresh! (car args) msg))
         (else
-         (begin
-           (commit-node-parent! (car args))
-           (node-confirm-parent!)
-           (reply-ok msg)))))
+         (handle-node-child-commit! (car args) msg))))
 
 ; ── COSE traversal statements ─────────────────────────────────────────────
 ; The host sign primitive signs the CBOR encoding of a Scheme value with this
 ; entity's #sign key and sets the issuer to its DID-URL. verify returns
 ; {issuer, data}; data is the CBOR payload bytes.
 
+(define (verified-statement outer)
+  (if (not (map? outer))
+      #f
+      (let ((data (map-ref outer "data" #f))
+            (issuer (map-ref outer "issuer" #f)))
+        (if (not (and (bytes? data) (non-empty-string? issuer)))
+            #f
+            (let ((payload (cbor-decode data)))
+              (if (map? payload)
+                  (make-map "issuer" issuer "payload" payload)
+                  #f))))))
+
 (define (signed-statement signed)
   (if (bytes? signed)
-      (let ((outer (verify signed)))
-        (if (map? outer)
-            (let ((data (map-ref outer "data" #f))
-                  (issuer (map-ref outer "issuer" #f)))
-              (if (and (bytes? data) (non-empty-string? issuer))
-                  (let ((payload (cbor-decode data)))
-                    (if (map? payload)
-                        (make-map "issuer" issuer "payload" payload)
-                        #f))
-                  #f))
-            #f))
+      (verified-statement (verify signed))
       #f))
 
 (define (statement-issuer statement)
@@ -1227,84 +1276,67 @@
                  "-"
                  (number->string (ma-random 9223372036854775807))))
 
-(define (traverse-intent-statement signed)
+(define (statement-matching signed predicate)
   (let ((statement (signed-statement signed)))
-    (if (map? statement)
-        (let ((p (statement-payload statement)))
-          (if (and (equal? (statement-issuer statement) (ctx-text p "did"))
-                   (equal? (ctx-text p "intent") "traverse")
-                   (is-did-url? (ctx-text p "did"))
-                   (is-did-url? (ctx-text p "passage"))
-                   (non-empty-string? (ctx-text p "traverseId"))
-                   (number? (map-ref p "expiresAt" #f)))
-              statement
-              #f))
+    (if (and (map? statement)
+             (predicate statement (statement-payload statement)))
+        statement
         #f)))
+
+(define (traverse-intent-statement signed)
+  (statement-matching signed
+    (lambda (statement p)
+      (and (equal? (statement-issuer statement) (ctx-text p "did"))
+           (equal? (ctx-text p "intent") "traverse")
+           (is-did-url? (ctx-text p "did"))
+           (is-did-url? (ctx-text p "passage"))
+           (non-empty-string? (ctx-text p "traverseId"))
+           (number? (map-ref p "expiresAt" #f))))))
 
 (define (traverse-attestation-statement signed)
-  (let ((statement (signed-statement signed)))
-    (if (map? statement)
-        (let ((p (statement-payload statement)))
-          (if (and (equal? (statement-issuer statement) (ctx-text p "location"))
-                   (is-did-url? (ctx-text p "location"))
-                   (map? (map-ref p "child" #f))
-                   (bytes? (map-ref p "intent" #f)))
-              statement
-              #f))
-        #f)))
+  (statement-matching signed
+    (lambda (statement p)
+      (and (equal? (statement-issuer statement) (ctx-text p "location"))
+           (is-did-url? (ctx-text p "location"))
+           (map? (map-ref p "child" #f))
+           (bytes? (map-ref p "intent" #f))))))
 
 (define (traverse-user-ctx-statement signed)
-  (let ((statement (signed-statement signed)))
-    (if (map? statement)
-        (let ((p (statement-payload statement)))
-          (if (and (is-did-url? (statement-issuer statement))
-                   (is-did-url? (ctx-text p "subject"))
-                   (is-did-url? (ctx-text p "location"))
-                   (map? (map-ref p "child" #f))
-                   (map? (map-ref p "attributes" #f))
-                   (bytes? (map-ref p "intent" #f))
-                   (number? (map-ref p "expiresAt" #f)))
-              statement
-              #f))
-        #f)))
+  (statement-matching signed
+    (lambda (statement p)
+      (and (is-did-url? (statement-issuer statement))
+           (is-did-url? (ctx-text p "subject"))
+           (is-did-url? (ctx-text p "location"))
+           (map? (map-ref p "child" #f))
+           (map? (map-ref p "attributes" #f))
+           (bytes? (map-ref p "intent" #f))
+           (number? (map-ref p "expiresAt" #f))))))
 
 (define (traverse-approval-statement signed)
-  (let ((statement (signed-statement signed)))
-    (if (map? statement)
-        (let* ((p (statement-payload statement))
-               (att (map-ref p "attestation" #f))
-               (usr (map-ref p "user" #f)))
-          (if (and (is-did-url? (ctx-text p "destination"))
-                   (number? (map-ref p "expiresAt" #f))
-                   (or (bytes? att) (bytes? usr))
-                   (not (and (bytes? att) (bytes? usr))))
-              statement
-              #f))
-        #f)))
+  (statement-matching signed
+    (lambda (statement p)
+      (let ((att (map-ref p "attestation" #f))
+            (usr (map-ref p "user" #f)))
+        (and (is-did-url? (ctx-text p "destination"))
+             (number? (map-ref p "expiresAt" #f))
+             (or (bytes? att) (bytes? usr))
+             (not (and (bytes? att) (bytes? usr))))))))
 
 (define (traverse-redirect-statement signed)
-  (let ((statement (signed-statement signed)))
-    (if (map? statement)
-        (let ((p (statement-payload statement)))
-          (if (and (equal? (ctx-text p "redirect") "traverse")
-                   (bytes? (map-ref p "approval" #f))
-                   (is-did-url? (ctx-text p "destination"))
-                   (number? (map-ref p "expiresAt" #f)))
-              statement
-              #f))
-        #f)))
+  (statement-matching signed
+    (lambda (statement p)
+      (and (equal? (ctx-text p "redirect") "traverse")
+           (bytes? (map-ref p "approval" #f))
+           (is-did-url? (ctx-text p "destination"))
+           (number? (map-ref p "expiresAt" #f))))))
 
 (define (traverse-commit-statement signed)
-  (let ((statement (signed-statement signed)))
-    (if (map? statement)
-        (let ((p (statement-payload statement)))
-          (if (and (equal? (ctx-text p "commit") "traverse")
-                   (bytes? (map-ref p "approval" #f))
-                   (map? (map-ref p "ctx" #f))
-                   (number? (map-ref p "committedAt" #f)))
-              statement
-              #f))
-        #f)))
+  (statement-matching signed
+    (lambda (statement p)
+      (and (equal? (ctx-text p "commit") "traverse")
+           (bytes? (map-ref p "approval" #f))
+           (map? (map-ref p "ctx" #f))
+           (number? (map-ref p "committedAt" #f))))))
 
 ; An approval carries exactly one proof: a house's user ctx or the source
 ; room's attestation. Return the verified proof statement, or #f.
@@ -1436,29 +1468,35 @@
   (or (same-actor? (msg-from msg) (self))
       (same-actor? (msg-from msg) (scheduler-url))))
 
+(define (roll-call-arguments-valid? args)
+  (or (null? args)
+      (and (equal? (car args) "end")
+           (null? (cdr args)))
+      (and (equal? (car args) "begin")
+           (or (null? (cdr args))
+               (and (null? (cdr (cdr args)))
+                    (let ((n (arg-at-or-false args 1)))
+                      (or (number? n)
+                          (and (string? n) (number? (string->number n))))))))))
+
+(define (roll-call-caller-authorised? args msg)
+  (or (roll-call-authorised? msg)
+      (and (not (null? args))
+           (equal? (car args) "end")
+           (roll-call-end-caller-authorised? msg))))
+
 (define (handle-node-roll-call! args msg)
-  (cond ((not (or (roll-call-authorised? msg)
-                  (and (not (null? args))
-                       (equal? (car args) "end")
-                       (roll-call-end-caller-authorised? msg))))
+  (cond ((not (roll-call-caller-authorised? args msg))
          (reply-error msg "only owner or current parent may roll-call"))
-        ((not (or (null? args)
-                  (and (equal? (car args) "end")
-                       (null? (cdr args)))
-                  (and (equal? (car args) "begin")
-                       (or (null? (cdr args))
-                           (and (null? (cdr (cdr args)))
-                                (let ((n (car (cdr args))))
-                                  (or (number? n)
-                                      (and (string? n) (string->number n)))))))))
+        ((not (roll-call-arguments-valid? args))
          (reply-error msg "usage: :roll-call [begin [seconds]|end]"))
         ((and (null? args) (not (roll-call-active?)))
          (reply-error msg "no roll-call active"))
-        ((and (null? args) (roll-call-active?))
+        ((null? args)
          (reply-ok-with msg (roll-call-status-text)))
         ((equal? (car args) "begin")
-           (let ((secs (if (null? (cdr args)) #f (car (cdr args)))))
-             (roll-call-begin! msg (if (string? secs) (string->number secs) secs))))
+         (let ((secs (arg-at-or-false args 1)))
+           (roll-call-begin! msg (if (string? secs) (string->number secs) secs))))
         (else (roll-call-end! msg))))
 (set-rpc-method! :roll-call handle-node-roll-call!)
 
@@ -1518,9 +1556,9 @@
                   (fragment (string-append (kind-short-name (ctx-text ctx "kind"))
                                            "-"
                                            (random-fragment-hex)))
-                (actor (ma-create-actor (ctx-text ctx "kind")
-                                (if (non-empty-string? behaviour) behaviour #f)
-                                (forge-init (ctx-text ctx "name") owner here)
-                                fragment)))
+                  (actor (ma-create-actor (ctx-text ctx "kind")
+                                          (if (non-empty-string? behaviour) behaviour #f)
+                                          (forge-init (ctx-text ctx "name") owner here)
+                                          fragment)))
              (reply-ok-with msg actor))))))
 

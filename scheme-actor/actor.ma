@@ -97,6 +97,10 @@
   (let ((value (if (map? ctx) (map-ref ctx "rev" #f) #f)))
     (if (number? value) value -1)))
 
+(define (runtime-ctx-newer? ctx previous)
+  (or (not previous)
+      (> (runtime-ctx-rev ctx) (runtime-ctx-rev previous))))
+
 (define (stored-runtime-ctx)
   (let ((ctx (get-prop RUNTIME_CTX_KEY)))
     (if (runtime-ctx-valid? ctx) ctx #f)))
@@ -194,9 +198,19 @@
       (cdr args)
       args))
 
+(define (prop-value-or key fallback)
+  (let ((value (get-prop key)))
+    (if value value fallback)))
+
 (define (actor-prop-or-none key)
   (let ((value (get-prop key)))
     (if (and value (not (equal? value ""))) value "(none)")))
+
+; Runtime-wide break-glass key, read from the daemon's ma.yaml and never
+; writable over CRUD. Absent or empty disables it.
+(define (global-key)
+  (let ((value (ma-get-config-key "global_key")))
+    (if (non-empty-string? value) value #f)))
 
 (define (actor-config-or-none key)
   (let ((value (ma-get-config-key key)))
@@ -220,14 +234,14 @@
   (reply-ok-with msg (actor-owner)))
 
 (define (handle-actor-text-prop! key getter args msg)
-  (if (null? args)
-      (reply-ok-with msg (getter))
-      (if (owner-authorised? msg)
-          (begin
-            (set-prop! key (join-words args))
-            (ma-save-state!)
-            (reply-ok-with msg (getter)))
-          (reply-error msg (string-append "only owner may set " key)))))
+  (cond ((null? args)
+         (reply-ok-with msg (getter)))
+        ((owner-authorised? msg)
+         (set-prop! key (join-words args))
+         (ma-save-state!)
+         (reply-ok-with msg (getter)))
+        (else
+         (reply-error msg (string-append "only owner may set " key)))))
 
 (define (handle-actor-name args msg)
   (if (and (not (null? args)) (is-did-url? (join-words args)))
@@ -239,7 +253,7 @@
 
 (define (handle-actor-kind args msg)
   (if (null? args)
-  (reply-ok-with msg (actor-kind))
+      (reply-ok-with msg (actor-kind))
       (reply-error msg "kind is read-only")))
 
 (define (handle-actor-owner? args msg)
@@ -247,22 +261,27 @@
       (reply-ok-with msg (string-append "Owner: " (actor-owner)))
       (reply-error msg "usage: :owner?")))
 
+(define (handle-actor-behaviour-query! msg)
+  (let ((current (ma-get-config-key "behaviour")))
+    (if current
+        (reply-ok-with msg current)
+        (reply-ok-with msg "No custom behaviour is set for this actor."))))
+
+(define (handle-actor-behaviour-set! cid msg)
+  (let ((actor-owner (get-prop "owner")))
+    (cond ((not actor-owner)
+           (reply-error msg "This actor is unowned. Claim it before editing behaviour."))
+          ((not (msg-from-owner? actor-owner msg))
+           (reply-error msg "Only this actor's owner can edit behaviour."))
+          (else
+           (ma-set-behaviour! cid)
+           (reply-ok-with msg "Behaviour update queued.")))))
+
 (define (handle-actor-behaviour! args msg)
   (cond ((null? args)
-         (let ((current (ma-get-config-key "behaviour")))
-           (if current
-               (reply-ok-with msg current)
-               (reply-ok-with msg "No custom behaviour is set for this actor."))))
+         (handle-actor-behaviour-query! msg))
         ((null? (cdr args))
-         (let ((actor-owner (get-prop "owner")))
-           (cond ((not actor-owner)
-                  (reply-error msg "This actor is unowned. Claim it before editing behaviour."))
-                 ((not (msg-from-owner? actor-owner msg))
-                  (reply-error msg "Only this actor's owner can edit behaviour."))
-                 (else
-                  (begin
-                    (ma-set-behaviour! (car args))
-                    (reply-ok-with msg "Behaviour update queued."))))))
+         (handle-actor-behaviour-set! (car args) msg))
         (else
          (reply-error msg "Usage: behaviour /ipfs/<cid>"))))
 
@@ -357,27 +376,27 @@
 (set-rpc-method! :kind? handle-actor-kind)
 (set-rpc-method! :owner handle-actor-owner)
 (set-rpc-method! :owner? handle-actor-owner?)
-(set-internal-rpc-method! :ctx
-  (lambda (args msg)
-    (if (or (null? args) (not (null? (cdr args))))
-        (reply-error msg "usage: :ctx <runtime-ctx>")
-        (let ((ctx (car args))
-              (previous (stored-runtime-ctx)))
-          (cond ((not (runtime-ctx-sender-valid? ctx msg))
-                 (reply-error msg "runtime ctx must come from its configured full root DID-URL"))
-                ((< (runtime-ctx-rev ctx) (runtime-ctx-rev previous))
-                 (reply-error msg "stale runtime ctx"))
-                ((and previous
-                      (= (runtime-ctx-rev ctx) (runtime-ctx-rev previous))
-                      (not (equal? ctx previous)))
-                 (reply-error msg "conflicting runtime ctx revision"))
-                (else
-                 (begin
-                   (if (or (not previous)
-                           (> (runtime-ctx-rev ctx) (runtime-ctx-rev previous)))
-                       (install-runtime-ctx! ctx)
-                       #f)
-                     (reply-ok msg))))))))
+(define (handle-runtime-ctx-value! ctx previous msg)
+  (cond ((not (runtime-ctx-sender-valid? ctx msg))
+         (reply-error msg "runtime ctx must come from its configured full root DID-URL"))
+        ((< (runtime-ctx-rev ctx) (runtime-ctx-rev previous))
+         (reply-error msg "stale runtime ctx"))
+        ((and previous
+              (= (runtime-ctx-rev ctx) (runtime-ctx-rev previous))
+              (not (equal? ctx previous)))
+         (reply-error msg "conflicting runtime ctx revision"))
+        (else
+         (if (runtime-ctx-newer? ctx previous)
+             (install-runtime-ctx! ctx)
+             #f)
+         (reply-ok msg))))
+
+(define (handle-runtime-ctx! args msg)
+  (if (or (null? args) (not (null? (cdr args))))
+      (reply-error msg "usage: :ctx <runtime-ctx>")
+      (handle-runtime-ctx-value! (car args) (stored-runtime-ctx) msg)))
+
+(set-internal-rpc-method! :ctx handle-runtime-ctx!)
 (set-rpc-method! :behaviour handle-actor-behaviour!)
 (set-rpc-method! :rpcs? handle-actor-rpcs?)
 (set-rpc-method! :cmds? handle-actor-cmds?)
@@ -398,21 +417,18 @@
 ; does not extend a node keeps the no-op.
 (define (before-dispatch! msg) #f)
 
+(define (dispatch-method! verb args msg)
+  (let ((fn (find-method verb)))
+    (cond (fn (fn args msg) #t)
+          (*default-method* (*default-method* verb args msg) #t)
+          (else #f))))
+
 (define (on-message msg)
   (begin-ctx-prop-changes!)
   (before-dispatch! msg)
   (let* ((term (msg-content msg))
-          (verb (verb-of term))
-          (args (args-of term))
-          (fn (find-method verb)))
-    (if fn
-        (begin
-          (fn args msg)
-          (flush-ctx-prop-changes!)
-          #f)
-      (if *default-method*
-        (begin
-          (*default-method* verb args msg)
-          (flush-ctx-prop-changes!)
-          #f)
-        #f))))
+         (verb (verb-of term))
+         (args (args-of term)))
+    (when (dispatch-method! verb args msg)
+      (flush-ctx-prop-changes!))
+    #f))

@@ -8134,4 +8134,211 @@ mod tests {
         .unwrap();
         assert_eq!(eval_int("(list-length (trigger-rules))", &env), 1);
     }
+
+    #[test]
+    fn stdlib_ctx_shape_and_arg_helpers_are_general() {
+        let env = new_root_env();
+        eval_all(include_str!("../stdlib.ma"), &env).unwrap();
+
+        assert!(eval_bool(
+            r#"(ctx-shape-valid?
+                 (make-map "kind" "thing"
+                           "parent" "did:ma:runtime#room"
+                           "protocol" "/ma/thing/0.0.1"
+                           "name" "lamp"
+                           "nick" "Lampy"))"#,
+            &env
+        ));
+        assert!(!eval_bool(
+            r#"(ctx-shape-valid?
+                 (make-map "kind" "thing"
+                           "parent" "did:ma:runtime#room"
+                           "protocol" "/ma/thing/0.0.1"
+                           "nick" 12))"#,
+            &env
+        ));
+        assert_eq!(
+            eval_str("(arg-at-or-false (list \"a\" \"b\") 1)", &env),
+            "b"
+        );
+        assert_eq!(
+            eval_all("(arg-at-or-false (list \"a\") 4)", &env).unwrap(),
+            Value::Bool(false)
+        );
+    }
+
+    #[test]
+    fn actor_shared_prop_and_global_key_helpers_preserve_fallbacks() {
+        let env = node_env();
+        assert_eq!(
+            eval_str(r#"(prop-value-or "missing" "fallback")"#, &env),
+            "fallback"
+        );
+        eval_all(r#"(set-prop! "empty-prop" "")"#, &env).unwrap();
+        assert_eq!(
+            eval_str(r#"(prop-value-or "empty-prop" "fallback")"#, &env),
+            ""
+        );
+
+        let mut config = std::collections::HashMap::new();
+        config.insert("global_key".to_string(), "sesame".to_string());
+        crate::state::set_config(config.clone());
+        assert_eq!(eval_str("(global-key)", &env), "sesame");
+        config.insert("global_key".to_string(), "".to_string());
+        crate::state::set_config(config);
+        assert_eq!(eval_all("(global-key)", &env).unwrap(), Value::Bool(false));
+    }
+
+    #[test]
+    fn node_shared_parent_about_and_orphan_helpers_are_consistent() {
+        let env = node_env();
+        eval_all(
+            r#"
+            (set-prop! "name" "Lamp")
+            (set-prop! "description" "Brass")
+            (set-prop! "owner" "did:ma:owner")
+            (set-prop! "parent" "did:ma:runtime#room")
+            "#,
+            &env,
+        )
+        .unwrap();
+        assert_eq!(eval_str("(node-parent-text)", &env), "did:ma:runtime#room");
+        assert_eq!(
+            eval_str(r#"(node-about-text "")"#, &env),
+            "Lamp\nBrass\nowner: did:ma:owner\nparent: did:ma:runtime#room"
+        );
+        assert_eq!(eval_str("(node-look-text)", &env), "Lamp\nBrass");
+        eval_all(r#"(set-prop! "parent" "")"#, &env).unwrap();
+        assert_eq!(eval_str("(node-parent-text)", &env), "(none)");
+        assert!(eval_bool(
+            r#"(node-orphanable-child-ctx? (make-map "kind" "thing"))"#,
+            &env
+        ));
+        assert!(eval_bool(
+            r#"(node-orphanable-child-ctx? (make-map "kind" "trigger"))"#,
+            &env
+        ));
+        assert!(!eval_bool(
+            r#"(node-orphanable-child-ctx? (make-map "kind" "room"))"#,
+            &env
+        ));
+    }
+
+    #[test]
+    fn node_roll_call_argument_validator_accepts_only_known_forms() {
+        let env = node_env();
+        assert!(eval_bool("(roll-call-arguments-valid? '())", &env));
+        assert!(eval_bool(
+            r#"(roll-call-arguments-valid? (list "begin"))"#,
+            &env
+        ));
+        assert!(eval_bool(
+            r#"(roll-call-arguments-valid? (list "begin" "5"))"#,
+            &env
+        ));
+        assert!(eval_bool(
+            r#"(roll-call-arguments-valid? (list "end"))"#,
+            &env
+        ));
+        assert!(!eval_bool(
+            r#"(roll-call-arguments-valid? (list "begin" "soon"))"#,
+            &env
+        ));
+        assert!(!eval_bool(
+            r#"(roll-call-arguments-valid? (list "end" "extra"))"#,
+            &env
+        ));
+        assert!(!eval_bool(
+            r#"(roll-call-arguments-valid? (list "start"))"#,
+            &env
+        ));
+    }
+
+    #[test]
+    fn root_shared_transfer_validators_and_event_sender_are_generic() {
+        let env = root_actor_env();
+        let ctx = r#"(make-map "id" "req-1"
+                              "requestor" "did:ma:alice"
+                              "item" "did:ma:runtime#item"
+                              "container" "did:ma:runtime#box")"#;
+        assert!(eval_bool(&format!("(put-ctx-valid? {ctx})"), &env));
+        assert!(eval_bool(&format!("(take-ctx-valid? {ctx})"), &env));
+        assert!(!eval_bool(
+            r#"(put-ctx-valid? (make-map "id" "req-1"
+                                          "requestor" "bad"
+                                          "item" "did:ma:runtime#item"
+                                          "container" "did:ma:runtime#box"))"#,
+            &env
+        ));
+        eval_all(
+            &format!("(send-put-event! {ctx} \"failed\" \"full\")"),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(
+            eval_str(r#"(get-prop "sent-target")"#, &env),
+            "did:ma:alice"
+        );
+        assert!(eval_bool(
+            r#"(equal? (car (get-prop "sent-term")) :put-event)"#,
+            &env
+        ));
+        assert!(eval_bool(
+            r#"(equal? (ctx-text (cadr (get-prop "sent-term")) "status") "failed")"#,
+            &env
+        ));
+        assert!(eval_bool(
+            r#"(equal? (ctx-text (cadr (get-prop "sent-term")) "reason") "full")"#,
+            &env
+        ));
+    }
+
+    #[test]
+    fn trigger_shared_rule_helpers_parse_did_and_render_messages() {
+        let env = trigger_env();
+        assert_eq!(
+            eval_str(
+                r#"(car (parse-did-arg (list "did" "did:ma:alice" "every" "2")))"#,
+                &env
+            ),
+            "did:ma:alice"
+        );
+        assert!(eval_bool(
+            r#"(equal? (cdr (parse-did-arg (list "did" "did:ma:alice" "every" "2")))
+                        (list "every" "2"))"#,
+            &env
+        ));
+        assert!(!eval_bool(
+            r#"(car (parse-did-arg (list "every" "2")))"#,
+            &env
+        ));
+        assert!(eval_bool(
+            r#"(equal? (rule-message :narrate "did:ma:alice" '() (make-map))
+                        (list :narrate))"#,
+            &env
+        ));
+        assert!(eval_bool(
+            r#"(equal? (rule-message :narrate "did:ma:alice" (list "hi") (make-map))
+                        (list :narrate "hi"))"#,
+            &env
+        ));
+        assert!(eval_bool(
+            r#"(equal? (rule-message :narrate-to "did:ma:alice" '() (make-map))
+                        (list :narrate-to "did:ma:alice"))"#,
+            &env
+        ));
+    }
+
+    #[test]
+    fn passage_shared_fill_and_unlock_helpers_validate_inputs() {
+        let env = exit_env();
+        eval_all(r#"(set-prop! "lock-secret" "open sesame")"#, &env).unwrap();
+        assert!(eval_bool(r#"(unlock-secret-valid? "open sesame")"#, &env));
+        assert!(!eval_bool(r#"(unlock-secret-valid? "nope")"#, &env));
+        assert!(!eval_bool("(unlock-secret-valid? #f)", &env));
+        assert_eq!(
+            eval_str("(fill-request-error #f #f #f 0)", &env),
+            "invalid fill request"
+        );
+    }
 }

@@ -11,29 +11,16 @@
         (set-init-prop! "description" "A curious rubber duck that waddles around and quacks because one is never alone with a rubber duck"))
     (ma-save-state!)))
 
-(define (duck-schedule-quack!)
-  (let ((key "schedule:quack:started-at"))
-    (if (scheduled-this-runtime? key)
-        #f
-        (begin
-          (mark-scheduled! key)
-          (ma-send! (scheduler-url) (list "quack" :random 600 :quack))))))
+(define (duck-schedule! key job verb)
+  (if (scheduled-this-runtime? key)
+      #f
+      (begin
+        (mark-scheduled! key)
+        (ma-send! (scheduler-url) (list job :random 600 verb)))))
 
-(define (duck-schedule-duck!)
-  (let ((key "schedule:duck:started-at"))
-    (if (scheduled-this-runtime? key)
-        #f
-        (begin
-          (mark-scheduled! key)
-          (ma-send! (scheduler-url) (list "duck" :random 600 :duck))))))
-
-(define (duck-schedule-wander!)
-  (let ((key "schedule:wander:started-at"))
-    (if (scheduled-this-runtime? key)
-        #f
-        (begin
-          (mark-scheduled! key)
-          (ma-send! (scheduler-url) (list "wander" :random 600 :wander))))))
+(define (duck-schedule-quack!) (duck-schedule! "schedule:quack:started-at" "quack" :quack))
+(define (duck-schedule-duck!) (duck-schedule! "schedule:duck:started-at" "duck" :duck))
+(define (duck-schedule-wander!) (duck-schedule! "schedule:wander:started-at" "wander" :wander))
 
 ; The runtime does not persist schedules, so register on every :start. The
 ; same hook is also invoked at the end of this source: a behaviour reload

@@ -6,16 +6,13 @@
 ; Persistent state accessors. owner/set-owner!/recovery-secret/set-recovery-secret!/
 ; recovery-secret/set-recovery-secret!/owner-caller? live in node.ma.
 (define (name)
-  (let ((n (get-prop "name")))
-    (if n n "thing")))
+  (prop-value-or "name" "thing"))
 
 (define (description)
-  (let ((d (get-prop "description")))
-    (if d d "A small movable thing.")))
+  (prop-value-or "description" "A small movable thing."))
 
 (define (nick)
-  (let ((n (get-prop "nick")))
-    (if n n (name))))
+  (prop-value-or "nick" (name)))
 
 (define (node-protocol) THING_PROTOCOL)
 (define (node-kind) "thing")
@@ -27,16 +24,11 @@
 ; Public methods.
 (set-rpc-method! :about
   (lambda (args msg)
-    (reply-ok-with msg
-      (string-append
-        (name) "\n"
-        (description) "\n"
-        "owner: " (if (owner) (owner) "(none)") "\n"
-        "parent: " (if (equal? (node-parent) "") "(none)" (node-parent))))))
+    (reply-ok-with msg (node-about-text ""))))
 
 (set-rpc-method! :look
   (lambda (args msg)
-    (reply-ok-with msg (string-append (name) "\n" (description)))))
+    (reply-ok-with msg (node-look-text))))
 
 (set-rpc-method! :where? handle-node-where?)
 

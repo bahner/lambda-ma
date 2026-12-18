@@ -8,10 +8,7 @@
        (equal? (actor-runtime actor) (runtime))))
 
 (define (root-orphanable-ctx? ctx)
-  (or (equal? (ctx-text ctx "kind") "thing")
-      (equal? (ctx-text ctx "kind") "agent")
-      (equal? (ctx-text ctx "kind") "container")
-      (equal? (ctx-text ctx "kind") "trigger")))
+  (node-orphanable-child-ctx? ctx))
 
 (define (root-orphan-repair-ctx actor)
   (make-map
@@ -114,31 +111,31 @@
                (ma-send! (canonical-actor subscriber) (list :ctx ctx))
                (reply-ok msg)))))))
 
-(set-cmd-method! :orphan
-  (lambda (args msg)
-    (cond ((or (null? args)
-               (null? (cdr args))
-               (null? (cdr (cdr args)))
-               (not (null? (cdr (cdr (cdr args)))))
-               (not (equal? (car (cdr args)) "from")))
+(define (handle-root-orphan! args msg)
+  (let ((actor (arg-at-or-false args 0))
+        (parent (arg-at-or-false args 2)))
+    (cond ((or (not (= (list-length args) 3))
+               (not (equal? (arg-at-or-false args 1) "from")))
            (reply-error msg "usage: :orphan <actor> from <parent>"))
-          ((not (root-local-actor? (car args)))
+          ((not (root-local-actor? actor))
            (reply-error msg "orphan actor must belong to this runtime"))
-          ((not (is-did-url? (car (cdr (cdr args)))))
+          ((not (is-did-url? parent))
            (reply-error msg "orphan parent must be a DID-URL"))
-          ((entity-live? (car args))
+          ((entity-live? actor)
            (begin
-             (ma-send! (canonical-actor (car args))
+             (ma-send! (canonical-actor actor)
                        (list :orphan-root (canonical-actor (msg-from msg))
-                             (canonical-actor (car (cdr (cdr args))))))
+                             (canonical-actor parent)))
              (reply-ok msg)))
-          ((not (same-actor? (msg-from msg) (car (cdr (cdr args)))))
+          ((not (same-actor? (msg-from msg) parent))
            (reply-error msg "only the named parent may request unavailable orphan repair"))
           (else
            (begin
-             (ma-send! (canonical-actor (car (cdr (cdr args))))
-                       (list :parent (root-orphan-repair-ctx (car args))))
+             (ma-send! (canonical-actor parent)
+                       (list :parent (root-orphan-repair-ctx actor)))
              (reply-ok msg))))))
+
+(set-cmd-method! :orphan handle-root-orphan!)
 
 (set-rpc-method! :orphans?
   (lambda (args msg)
@@ -146,33 +143,28 @@
         (reply-ok-with msg (root-orphan-ctxs))
         (reply-error msg "usage: :orphans?"))))
 
-(define (put-ctx-valid? ctx)
+(define (transfer-ctx-valid? ctx)
   (and (map? ctx)
        (non-empty-string? (map-ref ctx "id" ""))
        (is-did-url? (map-ref ctx "requestor" ""))
        (is-did-url? (map-ref ctx "item" ""))
        (is-did-url? (map-ref ctx "container" ""))))
 
-(define (take-ctx-valid? ctx)
-  (and (map? ctx)
-       (non-empty-string? (map-ref ctx "id" ""))
-       (is-did-url? (map-ref ctx "requestor" ""))
-       (is-did-url? (map-ref ctx "item" ""))
-       (is-did-url? (map-ref ctx "container" ""))))
+(define (put-ctx-valid? ctx) (transfer-ctx-valid? ctx))
+(define (take-ctx-valid? ctx) (transfer-ctx-valid? ctx))
+
+(define (send-transfer-event! event ctx status reason)
+  (let ((full-ctx (if reason
+                      (map-set (map-set ctx "status" status) "reason" reason)
+                      (map-set ctx "status" status))))
+    (ma-send! (canonical-actor (map-ref ctx "requestor" ""))
+              (list event full-ctx))))
 
 (define (send-put-event! put-ctx status reason)
-  (let ((full-ctx (if reason
-                      (map-set (map-set put-ctx "status" status) "reason" reason)
-                      (map-set put-ctx "status" status))))
-    (ma-send! (canonical-actor (map-ref put-ctx "requestor" ""))
-              (list :put-event full-ctx))))
+  (send-transfer-event! :put-event put-ctx status reason))
 
 (define (send-take-event! take-ctx status reason)
-  (let ((full-ctx (if reason
-                      (map-set (map-set take-ctx "status" status) "reason" reason)
-                      (map-set take-ctx "status" status))))
-    (ma-send! (canonical-actor (map-ref take-ctx "requestor" ""))
-              (list :take-event full-ctx))))
+  (send-transfer-event! :take-event take-ctx status reason))
 
 ; item initiates put: root is a pure relay — spatial ("here") admission is
 ; enforced peer-to-peer by the container itself via the ctx-passing protocol,
